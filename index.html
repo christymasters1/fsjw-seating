@@ -3450,6 +3450,10 @@ setInterval(() => {
     return "Not available";
   }
 
+  function workRowRezId(row) {
+    return String(row.rez_id);
+  }
+
   window.activeWorkRows=function(mode){
     let rows=[];
     if(mode==="genpop") rows=[...reservations].sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true,sensitivity:"base"}));
