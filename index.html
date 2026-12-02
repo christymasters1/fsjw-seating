@@ -1022,6 +1022,32 @@ function normalizedPersonName(value) {
     .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 }
 
+// Only look for names in the part of a comment that actually identifies
+// seating companions. A word elsewhere in the note (such as "love" in
+// "we love our seats") is not a reference to a guest named Love.
+function seatingCompanionContexts(value) {
+  const contexts=[];
+  String(value || "").split(/[\r\n;.!?]+/).forEach(sentence=>{
+    const text=normalizedPersonName(sentence);
+    if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
+    const marker=/\b(?:with|near|beside|next to)\b/g;
+    let match;
+    while ((match=marker.exec(text))) {
+      let target=text.slice(match.index+match[0].length);
+      target=target.split(/\b(?:we|i|our|my|your|who|which|would|could|should|please|people|wife|husband|spouse|table|seats|seat|room|payment|phone|assisted|done)\b/)[0].trim();
+      if(target) contexts.push(target);
+    }
+    const beforeTable=text.match(/^(.*?)\b(?:to be|be seated|sitting|seated)\s+at\s+our\s+table\b/);
+    if(beforeTable && beforeTable[1]) contexts.push(beforeTable[1].trim());
+    // RezMagic also uses lists such as "seating: Phillip, Chesney and
+    // Danner together" with no "with". Keep that explicit group wording.
+    const together=sentence.match(/^(.*?)\btogether\b/i);
+    if(together && /,|\/|&|\bseating\s*:/i.test(together[1]))
+      contexts.push(normalizedPersonName(together[1]));
+  });
+  return contexts;
+}
+
 // Derive current-year seating relationships from RezMagic's human notes.  This
 // does not guess from a bare name: a note must contain seating language and a
 // full name or a surname that belongs to exactly one active reservation.
@@ -1052,15 +1078,16 @@ function rebuildCommentLinks() {
     const sourceRez = String(record.rez_id);
     const text = normalizedPersonName([record.reservation_comments, record.guest_comments, ...requestList(record)].join(" "));
     if (!text || !/\b(with|sit|seat|seating|together|near|beside|next to|group|table)\b/.test(text)) return;
+    const contexts=activeEvent()?.id === "rbnye26" ? [record.reservation_comments,record.guest_comments].flatMap(seatingCompanionContexts) : [text];
     activeGuests.forEach(candidate => {
       const targetRez = String(candidate.rez_id);
       if (targetRez === sourceRez) return;
       const parts = normalizedPersonName(candidate.guest_name).split(" ").filter(Boolean);
       const full = parts.join(" ");
       const surname = parts.at(-1) || "";
-      const fullMatch = full.length >= 7 && (" " + text + " ").includes(" " + full + " ");
+      const fullMatch = full.length >= 7 && contexts.some(context=>(" " + context + " ").includes(" " + full + " "));
       const uniqueSurname = surname.length >= 4 && surnameRezIds.get(surname)?.size === 1;
-      const surnameMatch = uniqueSurname && new RegExp("\\b" + surname.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&") + "\\b").test(text);
+      const surnameMatch = uniqueSurname && contexts.some(context=>(" " + context + " ").includes(" " + surname + " "));
       if (fullMatch || surnameMatch) add(sourceRez, targetRez);
     });
   });
@@ -1115,17 +1142,17 @@ function rebuildSeatingGroupEdges() {
     // General request labels and other unrelated notes cannot create links.
     const lines=[record.reservation_comments,record.guest_comments].flatMap(x=>String(x||"").split(/[\r\n;]+/));
     lines.forEach(line=>{
-      const text=normalizedPersonName(line);
-      if (!/\b(with|together|sit with|seat with|seated with|seating with|at our table)\b/.test(text)) return;
-      if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
+      const contexts=seatingCompanionContexts(line);
+      if (!contexts.length) return;
+      const containsInContext=name=>contexts.some(text=>contains(text,name));
       const matched=new Set();
       names.forEach((ids,name)=>{
-        if(ids.size===1 && contains(text,name)) {
+        if(ids.size===1 && containsInContext(name)) {
           const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges); matched.add(target);}
         }
       });
       surnames.forEach((ids,name)=>{
-        if(!contains(text,name)) return;
+        if(!containsInContext(name)) return;
         const others=[...ids].filter(id=>id!==source);
         if(ids.size===1 && others.length && !matched.has(others[0]))
           add(source,others[0],(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges);
