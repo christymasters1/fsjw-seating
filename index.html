@@ -140,7 +140,7 @@ button:disabled{cursor:not-allowed;opacity:.55}
 .statusbar.warn{background:#fff0f1;border-color:#f0c8ce;color:#9d2331}
 .statusbar.busy{background:#eef3ff;border-color:#d2dcfa;color:var(--navy)}
 .summary .card{min-height:108px}
-.summary .linked-list{max-height:68px;overflow:auto}
+.summary .linked-list{max-height:150px;overflow:auto}
 .metric b{font-size:19px}
 .liveText{font-size:11px;color:var(--muted);margin-top:7px}
 .sidebar{max-height:930px;overflow:hidden;display:flex;flex-direction:column}
@@ -790,6 +790,8 @@ let assignments = [];
 let groups = [];
 let groupMembers = [];
 let commentLinkedRezMap = new Map();
+let seatingGroupEdges = new Map();
+let seatingGroupAmbiguous = new Map();
 let rezChanges = [];
 let notes = [];
 let selectedRez = null;
@@ -1061,7 +1063,101 @@ function rebuildCommentLinks() {
     });
   });
   commentLinkedRezMap = map;
+  rebuildSeatingGroupEdges();
 }
+
+// Build a separate, event-local graph for the New Year's seating display.
+// Keep note-derived links visibly provisional: a matching name is evidence,
+// not confirmation that a guest belongs to the entire connected group.
+function rebuildSeatingGroupEdges() {
+  seatingGroupEdges = new Map();
+  seatingGroupAmbiguous = new Map();
+  if (activeEvent()?.id !== "rbnye26") return;
+  const active = new Set(reservations.map(r => String(r.rez_id)));
+  const add = (a, b, evidence, confirmed) => {
+    a=String(a); b=String(b);
+    if (a===b || !active.has(a) || !active.has(b)) return;
+    for (const [from,to] of [[a,b],[b,a]]) {
+      if (!seatingGroupEdges.has(from)) seatingGroupEdges.set(from, []);
+      seatingGroupEdges.get(from).push({to, evidence, confirmed});
+    }
+  };
+  const byGroup = new Map();
+  groupMembers.forEach(member => {
+    if (!active.has(String(member.rez_id))) return;
+    const key=String(member.group_id);
+    if (!byGroup.has(key)) byGroup.set(key, new Set());
+    byGroup.get(key).add(String(member.rez_id));
+  });
+  byGroup.forEach((ids, groupId) => {
+    const members=[...ids], name=groups.find(g=>String(g.id)===groupId)?.group_name || "Saved group";
+    for(let i=0;i<members.length;i++) for(let j=i+1;j<members.length;j++)
+      add(members[i],members[j],"Saved group: "+name,true);
+  });
+  const names = new Map(), surnames = new Map();
+  guests.filter(g=>active.has(String(g.rez_id))).forEach(g=>{
+    const id=String(g.rez_id), parts=normalizedPersonName(g.guest_name).split(" ").filter(Boolean);
+    const full=parts.join(" "), surname=parts.at(-1)||"";
+    if (full.length>=7) { if(!names.has(full)) names.set(full,new Set()); names.get(full).add(id); }
+    if (surname.length>=4) { if(!surnames.has(surname)) surnames.set(surname,new Set()); surnames.get(surname).add(id); }
+  });
+  const contains=(text,name)=>(" "+text+" ").includes(" "+name+" ");
+  reservations.forEach(record=>{
+    const source=String(record.rez_id);
+    // A relationship phrase and the name must occur in the same comment line.
+    // General request labels and other unrelated notes cannot create links.
+    const lines=[record.reservation_comments,record.guest_comments].flatMap(x=>String(x||"").split(/[\r\n;]+/));
+    lines.forEach(line=>{
+      const text=normalizedPersonName(line);
+      if (!/\b(with|together|sit with|seat with|seated with|seating with|at our table)\b/.test(text)) return;
+      if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
+      const matched=new Set();
+      names.forEach((ids,name)=>{
+        if(ids.size===1 && contains(text,name)) {
+          const target=[...ids][0]; if(target!==source){add(source,target,"Reservation #"+source+": "+line.trim(),false); matched.add(target);}
+        }
+      });
+      surnames.forEach((ids,name)=>{
+        if(!contains(text,name)) return;
+        const others=[...ids].filter(id=>id!==source);
+        if(ids.size===1 && others.length && !matched.has(others[0]))
+          add(source,others[0],"Reservation #"+source+": "+line.trim(),false);
+        else if(ids.size>1 && others.some(id=>!matched.has(id))) {
+          if(!seatingGroupAmbiguous.has(source)) seatingGroupAmbiguous.set(source,[]);
+          seatingGroupAmbiguous.get(source).push({name,ids:others});
+        }
+      });
+    });
+  });
+}
+
+function seatingGroupConnections(rezId) {
+  if (!rezId) return [];
+  if (activeEvent()?.id !== "rbnye26") return linkedRezIds(rezId).map(id=>({id,confirmed:false,evidence:"Existing reservation link"}));
+  const start=String(rezId), found=new Map([[start,{id:start,confirmed:true}]]), queue=[start];
+  while(queue.length){
+    const from=queue.shift(), parent=found.get(from);
+    for(const edge of seatingGroupEdges.get(from)||[]){
+      if(found.has(edge.to)) continue;
+      found.set(edge.to,{id:edge.to,confirmed:parent.confirmed && edge.confirmed,
+        evidence:(from===start?"":"Via #"+from+" · ")+edge.evidence});
+      queue.push(edge.to);
+    }
+  }
+  found.delete(start);
+  // History is useful context, but does not by itself establish a current
+  // seating group. Show it as a possible direct connection without chaining it.
+  if (typeof window.historical2025LinkedRezIds === "function") {
+    const active=new Set(reservations.map(r=>String(r.rez_id)));
+    window.historical2025LinkedRezIds(start).forEach(id=>{
+      id=String(id);
+      if(id!==start && active.has(id) && !found.has(id))
+        found.set(id,{id,confirmed:false,evidence:"Possible connection from 2025 history"});
+    });
+  }
+  return [...found.values()].sort((a,b)=>a.id.localeCompare(b.id,undefined,{numeric:true}));
+}
+function seatingDisplayLinkedIds(rezId) { return seatingGroupConnections(rezId).map(item=>item.id); }
 
 function linkedRezIds(rezId) {
   if (!rezId) return [];
@@ -1511,7 +1607,8 @@ function renderRequestWorkbench() {
 function renderSummary() {
   const selectedGuests = selectedRez ? rezGuests(selectedRez) : [];
   const selectedSeats = selectedRez ? rezSeats(selectedRez) : [];
-  const linked = selectedRez ? linkedRezIds(selectedRez) : [];
+  const connections = selectedRez ? seatingGroupConnections(selectedRez) : [];
+  const linked = connections.map(item=>item.id);
 
   $("summaryRez").textContent = selectedRez ? "#" + selectedRez : "None";
   $("summaryNames").textContent = selectedGuests.length
@@ -1523,10 +1620,15 @@ function renderSummary() {
   if (!linked.length) {
     $("linkedSummary").innerHTML = '<span class="small">None linked</span>';
   } else {
-    $("linkedSummary").innerHTML = linked.map(id => {
+    $("linkedSummary").innerHTML = connections.map(({id,confirmed,evidence}) => {
       const names = rezGuests(id).map(g => g.guest_name).join(" / ");
-      return "<b>#" + esc(id) + "</b> " + esc(names || "Reservation") + "<br>";
+      const source=activeEvent()?.id === "rbnye26" ? '<div class="small">'+esc(confirmed ? 'Saved group' : 'Possible group connection')+' · '+esc(evidence)+'</div>' : '';
+      return '<div><b>#' + esc(id) + '</b> ' + esc(names || "Reservation") + source + '</div>';
     }).join("");
+  }
+  if(activeEvent()?.id === "rbnye26" && selectedRez) {
+    const ambiguous=seatingGroupAmbiguous.get(String(selectedRez))||[];
+    if(ambiguous.length) $("linkedSummary").innerHTML += '<div class="small">Needs review: '+esc(ambiguous.map(x=>x.name+' (#'+x.ids.join(', #')+')').join('; '))+' matches more than one reservation.</div>';
   }
 
   let blue = 0, gold = 0, tt = 0;
@@ -1551,7 +1653,7 @@ function renderSummary() {
 
 function renderReservationList() {
   const query = $("search").value.trim().toLowerCase();
-  const selectedLinked = new Set(selectedRez ? linkedRezIds(selectedRez) : []);
+  const selectedLinked = new Set(selectedRez ? seatingDisplayLinkedIds(selectedRez) : []);
 
   const rows = reservations.filter(r => {
     // The front-page rail is the seating order: only reservations with at
@@ -1622,7 +1724,7 @@ function renderDetails() {
 
   const record = reservations.find(r => String(r.rez_id) === String(selectedRez));
   const gs = rezGuests(selectedRez);
-  const linked = linkedRezIds(selectedRez);
+  const linked = seatingDisplayLinkedIds(selectedRez);
   const reservationNotes = notes.filter(n => String(n.entity_id) === String(selectedRez));
   const requests = requestList(record);
 
@@ -1884,7 +1986,7 @@ function renderRbnyeMap(sameSeats, linkedSeats, movingSeat) {
 
   const legend = document.createElement("div");
   legend.className = "rbnyeLiveLegend";
-  legend.innerHTML = '<span><i class="blue"></i>Blue tables: 00, 4–9, 17–22, 31–36, 45–49</span><span><i></i>Gold tables: all remaining tables</span><span><i style="background:var(--occupied)"></i>Occupied</span><span><i style="outline:3px solid var(--same);background:#fff"></i>Same reservation</span><span><i style="outline:3px solid var(--linked);background:#fff"></i>Linked reservation</span>';
+  legend.innerHTML = '<span><i class="blue"></i>Blue tables: 00, 4–9, 17–22, 31–36, 45–49</span><span><i></i>Gold tables: all remaining tables</span><span><i style="background:var(--occupied)"></i>Occupied</span><span><i style="outline:3px solid var(--same);background:#fff"></i>Same reservation</span><span><i style="outline:3px solid var(--linked);background:#fff"></i>Saved or possible group connection · review notes above</span>';
   host.appendChild(legend);
 
   const rows = document.createElement("div");
@@ -1909,7 +2011,7 @@ function renderMap() {
   const movingSeat = selectedChange && (selectedChange.status === "needs_update" || selectedChange.status === "entered")
     ? selectedChange.working_seat || assignmentForGuest(selectedGuest)?.seat_id || null
     : null;
-  const linkedRez = selectedRez ? linkedRezIds(selectedRez) : [];
+  const linkedRez = selectedRez ? seatingDisplayLinkedIds(selectedRez) : [];
   const linkedSeats = new Set(linkedRez.flatMap(id => rezSeats(id)).map(a => String(a.seat_id)));
 
   const tableMode = activeEvent()?.chartType === "tables";
