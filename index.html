@@ -791,6 +791,7 @@ let groups = [];
 let groupMembers = [];
 let commentLinkedRezMap = new Map();
 let seatingGroupEdges = new Map();
+let seatingHistoricalEdges = new Map();
 let seatingGroupAmbiguous = new Map();
 let rezChanges = [];
 let notes = [];
@@ -1071,15 +1072,17 @@ function rebuildCommentLinks() {
 // not confirmation that a guest belongs to the entire connected group.
 function rebuildSeatingGroupEdges() {
   seatingGroupEdges = new Map();
+  seatingHistoricalEdges = new Map();
   seatingGroupAmbiguous = new Map();
   if (activeEvent()?.id !== "rbnye26") return;
   const active = new Set(reservations.map(r => String(r.rez_id)));
-  const add = (a, b, evidence, confirmed) => {
+  const add = (a, b, evidence, confirmed, edgeMap=seatingGroupEdges) => {
     a=String(a); b=String(b);
     if (a===b || !active.has(a) || !active.has(b)) return;
     for (const [from,to] of [[a,b],[b,a]]) {
-      if (!seatingGroupEdges.has(from)) seatingGroupEdges.set(from, []);
-      seatingGroupEdges.get(from).push({to, evidence, confirmed});
+      if (!edgeMap.has(from)) edgeMap.set(from, []);
+      if (!edgeMap.get(from).some(edge=>edge.to===to && edge.evidence===evidence))
+        edgeMap.get(from).push({to, evidence, confirmed});
     }
   };
   const byGroup = new Map();
@@ -1095,15 +1098,18 @@ function rebuildSeatingGroupEdges() {
       add(members[i],members[j],"Saved group: "+name,true);
   });
   const names = new Map(), surnames = new Map();
-  guests.filter(g=>active.has(String(g.rez_id))).forEach(g=>{
+  const historical = typeof window.historical2025RecordsForLinking === "function" ? window.historical2025RecordsForLinking() : [];
+  const candidates = guests.concat(historical.filter(r=>r.match_method === "exact name" && active.has(String(r.matched_rez_id))).map(r=>({rez_id:r.matched_rez_id,guest_name:r.guest_name})));
+  candidates.filter(g=>active.has(String(g.rez_id))).forEach(g=>{
     const id=String(g.rez_id), parts=normalizedPersonName(g.guest_name).split(" ").filter(Boolean);
     const full=parts.join(" "), surname=parts.at(-1)||"";
     if (full.length>=7) { if(!names.has(full)) names.set(full,new Set()); names.get(full).add(id); }
     if (surname.length>=4) { if(!surnames.has(surname)) surnames.set(surname,new Set()); surnames.get(surname).add(id); }
   });
   const contains=(text,name)=>(" "+text+" ").includes(" "+name+" ");
-  reservations.forEach(record=>{
-    const source=String(record.rez_id);
+  const matchComments=(record,year)=>{
+    const source=String(year===2025 ? record.matched_rez_id : record.rez_id);
+    if (!active.has(source)) return;
     // A relationship phrase and the name must occur in the same comment line.
     // General request labels and other unrelated notes cannot create links.
     const lines=[record.reservation_comments,record.guest_comments].flatMap(x=>String(x||"").split(/[\r\n;]+/));
@@ -1114,21 +1120,23 @@ function rebuildSeatingGroupEdges() {
       const matched=new Set();
       names.forEach((ids,name)=>{
         if(ids.size===1 && contains(text,name)) {
-          const target=[...ids][0]; if(target!==source){add(source,target,"Reservation #"+source+": "+line.trim(),false); matched.add(target);}
+          const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges); matched.add(target);}
         }
       });
       surnames.forEach((ids,name)=>{
         if(!contains(text,name)) return;
         const others=[...ids].filter(id=>id!==source);
         if(ids.size===1 && others.length && !matched.has(others[0]))
-          add(source,others[0],"Reservation #"+source+": "+line.trim(),false);
+          add(source,others[0],(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges);
         else if(ids.size>1 && others.some(id=>!matched.has(id))) {
           if(!seatingGroupAmbiguous.has(source)) seatingGroupAmbiguous.set(source,[]);
-          seatingGroupAmbiguous.get(source).push({name,ids:others});
+          seatingGroupAmbiguous.get(source).push({name,ids:others,year});
         }
       });
     });
-  });
+  };
+  reservations.forEach(record=>matchComments(record,2026));
+  historical.filter(r=>r.match_method === "exact name").forEach(record=>matchComments(record,2025));
 }
 
 function seatingGroupConnections(rezId) {
@@ -1144,17 +1152,25 @@ function seatingGroupConnections(rezId) {
       queue.push(edge.to);
     }
   }
-  found.delete(start);
-  // History is useful context, but does not by itself establish a current
-  // seating group. Show it as a possible direct connection without chaining it.
-  if (typeof window.historical2025LinkedRezIds === "function") {
-    const active=new Set(reservations.map(r=>String(r.rez_id)));
-    window.historical2025LinkedRezIds(start).forEach(id=>{
-      id=String(id);
-      if(id!==start && active.has(id) && !found.has(id))
-        found.set(id,{id,confirmed:false,evidence:"Possible connection from 2025 history"});
-    });
+  // Examine historical comments for every member of the current group, then
+  // follow current-year links from those candidates. Do not chain a series of
+  // historical guesses into an ever-growing group.
+  for (const from of [...found.keys()]) {
+    for (const edge of seatingHistoricalEdges.get(from)||[]) {
+      if(found.has(edge.to)) continue;
+      found.set(edge.to,{id:edge.to,confirmed:false,evidence:(from===start?"":"Via #"+from+" · ")+edge.evidence});
+      queue.push(edge.to);
+    }
   }
+  while(queue.length){
+    const from=queue.shift(), parent=found.get(from);
+    for(const edge of seatingGroupEdges.get(from)||[]){
+      if(found.has(edge.to)) continue;
+      found.set(edge.to,{id:edge.to,confirmed:false,evidence:"Via #"+from+" · "+parent.evidence});
+      queue.push(edge.to);
+    }
+  }
+  found.delete(start);
   return [...found.values()].sort((a,b)=>a.id.localeCompare(b.id,undefined,{numeric:true}));
 }
 function seatingDisplayLinkedIds(rezId) { return seatingGroupConnections(rezId).map(item=>item.id); }
@@ -1628,7 +1644,7 @@ function renderSummary() {
   }
   if(activeEvent()?.id === "rbnye26" && selectedRez) {
     const ambiguous=seatingGroupAmbiguous.get(String(selectedRez))||[];
-    if(ambiguous.length) $("linkedSummary").innerHTML += '<div class="small">Needs review: '+esc(ambiguous.map(x=>x.name+' (#'+x.ids.join(', #')+')').join('; '))+' matches more than one reservation.</div>';
+    if(ambiguous.length) $("linkedSummary").innerHTML += '<div class="small">Needs review: '+esc(ambiguous.map(x=>x.name+' ('+x.year+'; #'+x.ids.join(', #')+')').join('; '))+' matches more than one reservation.</div>';
   }
 
   let blue = 0, gold = 0, tt = 0;
@@ -4180,6 +4196,7 @@ setInterval(() => {
   let historicalLinks=[];
   let overlayOn=false;
   let historyReady=false;
+  let historyEventId=null;
   let historyLoading=false;
   let historyError="";
   let historyRequest=0;
@@ -4223,7 +4240,9 @@ setInterval(() => {
       ]);
       if(request!==historyRequest||activeEvent()?.id!==eventId)return;
       [historicalRecords,historicalLinks]=result;
+      historyEventId=eventId;
       historyReady=true;
+      if(typeof rebuildSeatingGroupEdges === "function") rebuildSeatingGroupEdges();
       if(typeof window.renderAll==="function")window.renderAll();
     }catch(e){
       if(request!==historyRequest||activeEvent()?.id!==eventId)return;
@@ -4238,13 +4257,18 @@ setInterval(() => {
     historicalRecords=[];
     historicalLinks=[];
     historyReady=false;
+    historyEventId=null;
     historyError="";
+    if(typeof rebuildSeatingGroupEdges === "function") rebuildSeatingGroupEdges();
     return loadHistory();
   };
   function recordsForRez(rezId){return historicalRecords.filter(r=>String(r.matched_rez_id||"")===String(rezId||""));}
   function linkedRezIds(rezId){const id=String(rezId||""),out=[];historicalLinks.forEach(l=>{if(String(l.matched_rez_id)===id)out.push(String(l.linked_rez_id));if(String(l.linked_rez_id)===id)out.push(String(l.matched_rez_id));});return unique(out).filter(x=>x!==id);}
 
   window.historical2025LinkedRezIds=linkedRezIds;
+  window.historical2025RecordsForLinking=function(){
+    return historyReady && historyEventId===activeEvent()?.id ? historicalRecords : [];
+  };
   window.historical2025CommentsForRez=function(rezId){
     if(!historyReady)return [];
     return unique(recordsForRez(rezId)
@@ -4335,7 +4359,7 @@ setInterval(() => {
     await api("historical_guest_records?event_year=eq."+HISTORY_YEAR,{method:"DELETE",headers:{Prefer:"return=minimal"}});
     await chunkedUpsert("historical_guest_records",records,"event_id,event_year,historical_rez_id,normalized_guest_name",100);
     const links=buildHistoricalLinks(records);if(links.length)await chunkedUpsert("historical_links",links,"event_id,event_year,matched_rez_id,linked_rez_id",100);
-    historicalRecords=records;historicalLinks=links;historyReady=true;scheduleHistoryRender();if(typeof window.renderAll==="function")window.renderAll();
+    historicalRecords=records;historicalLinks=links;historyEventId=activeEvent()?.id;historyReady=true;if(typeof rebuildSeatingGroupEdges==="function")rebuildSeatingGroupEdges();scheduleHistoryRender();if(typeof window.renderAll==="function")window.renderAll();
     return{records:records.length,matched:records.filter(r=>r.matched_rez_id).length,links:links.length};
   }
 
