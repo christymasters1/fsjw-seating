@@ -1029,8 +1029,17 @@ function normalizedPersonName(value) {
 function seatingCompanionContexts(value) {
   const contexts=[];
   String(value || "").split(/[\r\n;.!?]+/).forEach(sentence=>{
-    const text=normalizedPersonName(sentence);
+    let text=normalizedPersonName(sentence);
     if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
+    // Golf pairings are separate from event seating. They must never join
+    // the purple seating group or its work queue, even when a name matches.
+    if (/\b(golf|golfing|golfer|golfers|foursome|tee time)\b/.test(text)) {
+      // Keep an explicit, separate seating request in the same sentence,
+      // while excluding names belonging to the golf pairing.
+      const seating=text.match(/\b(?:sit|seat|seated|seating)\s+(?:us\s+)?(?:with|near|beside|next to)\b/);
+      if (!seating || /\bgolf\s*$/.test(text.slice(0,seating.index))) return;
+      text=text.slice(seating.index).split(/\b(?:golf|golfing|golfer|golfers|foursome|tee time)\b/)[0];
+    }
     const marker=/\b(?:with|near|beside|next to)\b/g;
     let match;
     while ((match=marker.exec(text))) {
