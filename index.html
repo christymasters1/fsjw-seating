@@ -4714,15 +4714,50 @@ setInterval(() => {
       return '<tr><td><button type="button" class="groupsGlanceRez" data-open-rez="'+safe(member.rez_id)+'">#'+safe(member.rez_id)+'</button></td><td>'+safe(reservationDateFor(member.rez_id))+'</td><td>'+safe(guests.map(guest=>guest.guest_name).join(" / ")||member.display_name||"Guest name not available")+'</td><td>'+safe(seatCodes.join(" · ")||"Not seated")+'</td><td>'+groupComments(member.rez_id)+'</td></tr>';
     }).join("");
     return '<article class="groupsGlanceCard">'+
-      '<div class="groupsGlanceHead"><div><div class="kicker">Named seating group</div><h3>'+safe(group.group_name||"Unnamed group")+'</h3>'+(group.notes?'<p>'+safe(group.notes)+'</p>':"")+'</div><button type="button" data-open-group="'+safe(members[0]?.rez_id||"")+'">'+(isGroupsWindow?"Show on map tab":"Open on map")+'</button></div>'+
+      '<div class="groupsGlanceHead"><div><div class="kicker">'+(group.possible?"Possible connection · review comments":"Named seating group")+'</div><h3>'+safe(group.group_name||"Unnamed group")+'</h3>'+(group.notes?'<p>'+safe(group.notes)+'</p>':"")+'</div><button type="button" data-open-group="'+safe(members[0]?.rez_id||"")+'">'+(isGroupsWindow?"Show on map tab":"Open on map")+'</button></div>'+
       '<div class="groupsGlanceStats"><span><b>'+members.length+'</b> reservations</span><span><b>'+people.length+'</b> guests</span><span class="'+(unseated?'warn':'ok')+'"><b>'+unseated+'</b> unseated</span></div>'+
       '<div class="groupsGlanceScroll"><table><thead><tr><th>Rez #</th><th>Rez Date</th><th>Guests</th><th>Seats</th><th>Comments</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '</article>';
   }
+  function possibleRbnyeGroups(){
+    if(activeEvent()?.id!=="rbnye26") return [];
+    const active=new Set(reservations.map(r=>String(r.rez_id)));
+    const confirmedPairs=new Set();
+    (groups||[]).forEach(group=>{
+      const ids=membersFor(group.id).map(m=>String(m.rez_id));
+      for(let i=0;i<ids.length;i++) for(let j=i+1;j<ids.length;j++)
+        confirmedPairs.add([ids[i],ids[j]].sort().join("|"));
+    });
+    const pairs=new Map();
+    // Show direct comment matches only. Do not turn a chain of suggestions into
+    // a confirmed group or alter the saved groups and seating assignments.
+    [seatingGroupEdges,seatingHistoricalEdges].forEach(edges=>edges.forEach((connections,from)=>{
+      connections.forEach(edge=>{
+        const to=String(edge.to), start=String(from);
+        if(edge.confirmed || !active.has(start) || !active.has(to)) return;
+        const ids=[start,to].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+        const key=[start,to].sort().join("|");
+        if(confirmedPairs.has(key)) return;
+        if(!pairs.has(key)) pairs.set(key,{ids,evidence:new Set()});
+        pairs.get(key).evidence.add(edge.evidence);
+      });
+    }));
+    return [...pairs.values()].map(({ids,evidence})=>{
+      const members=ids.map(rez_id=>({rez_id,display_name:null}));
+      const people=ids.flatMap(guestsFor), placed=ids.flatMap(seatsFor);
+      return {
+        group:{group_name:"Possible connection · #"+ids.join(" & #"),notes:[...evidence].join(" · "),possible:true},
+        roster:{members,people,placed,unseated:Math.max(0,people.length-placed.length),firstRezId:ids[0]}
+      };
+    });
+  }
   function showGroups(){
-    document.getElementById("groupsAtGlancePage")?.remove();
+    const previousPage=document.getElementById("groupsAtGlancePage");
+    const previousScroll=window.scrollY;
+    previousPage?.remove();
     const named=(groups || []).map(group=>({group,roster:groupRoster(group)}))
       .filter(({roster})=>roster)
+      .concat(possibleRbnyeGroups())
       .sort((a,b)=>{
         // Work the groups that still need seats first. Within that worklist,
         // keep the lowest reservation numbers first for a predictable queue.
@@ -4735,8 +4770,8 @@ setInterval(() => {
     page.id="groupsAtGlancePage";
     page.className="groupsGlancePage";
     const cards=named.map(({group,roster})=>groupCard(group,roster));
-    const body=cards.length ? cards.join("") : '<div class="groupsGlanceEmpty">No active named groups have been linked yet.</div>';
-    page.innerHTML='<header class="groupsGlancePageHead"><div><div class="kicker">Seating workspace</div><h2 id="groupsGlanceTitle">Groups at a Glance</h2><p>Every named group, its guests, reservation dates, current seats, and 2026 / 2025 comments. Open a group to seat it on the map.</p></div><button class="groupsGlanceBack" type="button">'+(isGroupsWindow?"Close Groups":"← Back to Seating Manager")+'</button></header><div class="groupsGlanceList">'+body+'</div>';
+    const body=cards.length ? cards.join("") : '<div class="groupsGlanceEmpty">No active saved groups or possible comment connections found.</div>';
+    page.innerHTML='<header class="groupsGlancePageHead"><div><div class="kicker">Seating workspace</div><h2 id="groupsGlanceTitle">Groups at a Glance</h2><p>Saved groups and possible comment connections, with guests, reservation dates, seats, and 2026 / 2025 comments. Review possible connections before seating.</p></div><button class="groupsGlanceBack" type="button">'+(isGroupsWindow?"Close Groups":"← Back to Seating Manager")+'</button></header><div class="groupsGlanceList">'+body+'</div>';
     document.querySelector("#app .app")?.appendChild(page);
     document.body.classList.add("groupsGlancePageOpen");
     page.querySelector(".groupsGlanceBack").onclick=()=>{
@@ -4749,7 +4784,8 @@ setInterval(() => {
       const button=event.target.closest("[data-open-group]");
       if(button?.dataset.openGroup) openGroup(button.dataset.openGroup);
     });
-    window.scrollTo({top:0,behavior:"smooth"});
+    if(previousPage) window.scrollTo(0,previousScroll);
+    else window.scrollTo({top:0,behavior:"smooth"});
   }
   function closeGroupsPage(){
     document.getElementById("groupsAtGlancePage")?.remove();
@@ -4780,7 +4816,7 @@ setInterval(() => {
     const priorRenderAll=window.renderAll;
     window.renderAll=function(){
       priorRenderAll();
-      if(!document.getElementById("groupsAtGlancePage")) showGroups();
+      showGroups();
     };
   }
 })();
