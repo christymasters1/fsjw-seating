@@ -959,7 +959,10 @@ async function signIn() {
     session = data;
     saveSession(data);
     showApp();
-    if (activeEvent()?.ready) await loadAll();
+    if (activeEvent()?.ready) {
+      if (typeof window.reloadSeatingHistory === "function") window.reloadSeatingHistory();
+      await loadAll();
+    }
   } catch (error) {
     message.textContent = error.message;
   }
@@ -4072,6 +4075,8 @@ setInterval(() => {
   let overlayOn=false;
   let historyReady=false;
   let historyLoading=false;
+  let historyError="";
+  let historyRequest=0;
   let renderTimer=null;
 
   function norm(v){return String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim();}
@@ -4094,21 +4099,40 @@ setInterval(() => {
   }
 
   async function loadHistory(){
-    if(historyLoading)return;
-    if(typeof activeEvent==="function"&&!activeEvent())return;
+    const eventId=typeof activeEvent==="function"?activeEvent()?.id:null;
+    if(!eventId||!session)return;
+    const request=++historyRequest;
     historyLoading=true;
+    historyError="";
+    scheduleHistoryRender();
+    let timeout;
     try{
-      historicalRecords=await apiAll("historical_guest_records?select=*&event_year=eq."+HISTORY_YEAR+"&order=guest_name.asc");
-      historicalLinks=await apiAll("historical_links?select=*&event_year=eq."+HISTORY_YEAR);
+      const filter="&event_id=eq."+encodeURIComponent(eventId);
+      const result=await Promise.race([
+        Promise.all([
+          apiAll("historical_guest_records?select=*&event_year=eq."+HISTORY_YEAR+"&order=guest_name.asc"+filter),
+          apiAll("historical_links?select=*&event_year=eq."+HISTORY_YEAR+filter)
+        ]),
+        new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error("History request timed out.")),15000);})
+      ]);
+      if(request!==historyRequest||activeEvent()?.id!==eventId)return;
+      [historicalRecords,historicalLinks]=result;
       historyReady=true;
-      if (typeof window.renderAll === "function") window.renderAll();
-    }catch(e){console.error("Historical seating load failed",e);}
-    finally{historyLoading=false;}
+      if(typeof window.renderAll==="function")window.renderAll();
+    }catch(e){
+      if(request!==historyRequest||activeEvent()?.id!==eventId)return;
+      historyError="Could not load 2025 history. Check your connection and try again.";
+      console.error("Historical seating load failed",e);
+    }finally{
+      clearTimeout(timeout);
+      if(request===historyRequest){historyLoading=false;scheduleHistoryRender();}
+    }
   }
   window.reloadSeatingHistory=function(){
     historicalRecords=[];
     historicalLinks=[];
     historyReady=false;
+    historyError="";
     return loadHistory();
   };
   function recordsForRez(rezId){return historicalRecords.filter(r=>String(r.matched_rez_id||"")===String(rezId||""));}
@@ -4124,7 +4148,9 @@ setInterval(() => {
 
   function historicalDetailsMarkup(rezId){
     const own=recordsForRez(rezId);
+    if(historyError)return '<section class="history2025Native"><div class="history2025NativeTitle">2025 HISTORY</div><div class="history2025Empty">'+escHtml(historyError)+'</div><button type="button" id="retry2025History">Try again</button></section>';
     if(!historyReady)return '<section class="history2025Native"><div class="history2025NativeTitle">2025 HISTORY</div><div class="history2025Empty">Loading 2025 history…</div></section>';
+    if(!historicalRecords.length)return '<section class="history2025Native"><div class="history2025NativeTitle">2025 HISTORY</div><div class="history2025Empty">No 2025 history has been imported for this event. Use Import 2025 Seating to add its 2025 guest export.</div></section>';
     if(!own.length)return '<section class="history2025Native"><div class="history2025NativeTitle">2025 HISTORY</div><div class="history2025Empty">No 2025 reservation matched to this guest.</div></section>';
     const seats=own.filter(r=>r.seat_id).map(r=>'<div><b>'+escHtml(r.guest_name)+'</b> · '+escHtml(r.seat_id)+'</div>').join("")||'<div>None recorded</div>';
     const comments=unique(own.flatMap(r=>[r.reservation_comments,r.guest_comments]).map(x=>String(x||"").trim())).map(c=>'<div class="history2025Comment">'+escHtml(c)+'</div>').join("")||'<div>None recorded</div>';
@@ -4147,7 +4173,7 @@ setInterval(() => {
     if(!mount){mount=document.createElement("div");mount.id="history2025Mount";notesHeading.parentNode.insertBefore(mount,notesHeading);}
     else if(mount.nextSibling!==notesHeading){notesHeading.parentNode.insertBefore(mount,notesHeading);}
     const rez=currentRez();
-    const version=rez+"|"+(historyReady?"1":"0")+"|"+historicalRecords.length+"|"+historicalLinks.length;
+    const version=rez+"|"+(historyReady?"1":"0")+"|"+historyError+"|"+historicalRecords.length+"|"+historicalLinks.length;
     if(mount.dataset.version!==version){mount.innerHTML=historicalDetailsMarkup(rez);mount.dataset.version=version;}
   }
   function scheduleHistoryRender(){clearTimeout(renderTimer);renderTimer=setTimeout(()=>{ensureHistoryMount();ensureToggle();overlaySeatMap();},0);}
@@ -4217,6 +4243,7 @@ setInterval(() => {
     input.onchange=async()=>{const file=input.files?.[0];if(!file)return;try{setStatus("Reading 2025 historical seating locally…","busy");const r=await importHistory(file);setStatus("Imported "+r.records+" 2025 guest records; "+r.matched+" matched to 2026; "+r.links+" historical links found.","ok");}catch(e){console.error(e);setStatus("2025 import failed: "+e.message,"warn");}finally{input.value="";}};
   }
 
+  document.addEventListener("click",event=>{if(event.target.closest("#retry2025History"))window.reloadSeatingHistory();});
   document.addEventListener("click",event=>{if(!overlayOn)return;const seat=event.target.closest(".history2025Own,.history2025Linked");if(!seat)return;event.preventDefault();event.stopImmediatePropagation();setStatus(seat.title||"2025 historical seat. Read-only.","ok");},true);
 
   const priorRender=window.renderAll;
