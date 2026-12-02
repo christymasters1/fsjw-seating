@@ -471,6 +471,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <label class="fileAction primary">Import RezMagic File<input id="csvfile" type="file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
         <button id="eventPicker" type="button" title="Return to the annual event landing page" aria-label="Return to the annual event landing page">Back to All Events</button>
         <button id="refresh">Refresh Shared Data</button>
+        <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
         <button id="workBlue" class="workModeBtn" data-work-mode="blue">Needs Blue Seating <span id="blueWorkBadge" class="workBadge">0</span></button>
         <button id="workSuites" class="workModeBtn" data-work-mode="suite">Work Suites <span id="suiteWorkBadge" class="workBadge">0</span></button>
         <button id="workAda" class="workModeBtn" data-work-mode="ada">ADA Upgrades <span id="adaWorkBadge" class="workBadge">0</span></button>
@@ -1300,6 +1301,57 @@ async function loadAll({quiet=false}={}) {
     setStatus("Load failed: " + error.message, "warn");
   }
 }
+
+
+// Review the original comments before announcing: keyword matches can include
+// old dates, negations, or unrelated details and are not confirmation of consent.
+function announcementCategories(comment) {
+  const text = String(comment || "");
+  return [
+    ["Birthdays", /\b(?:birth\s*days?|birth\s*dates?|b[ -]?days?|bday|born\s+on|turning\s+\d{1,3})\b/i],
+    ["Anniversaries", /\b(?:anniversar(?:y|ies)|anniv(?:ersary)?\.?|wedding\s+date|years?\s+(?:of\s+)?(?:marriage|married))\b/i],
+    ["Shout-outs", /\b(?:shout[\s-]*outs?|shoutout|give\s+(?:a\s+)?shout|recogniz(?:e|ing|ition)|acknowledg(?:e|ment)|dedicat(?:e|ion)|special\s+(?:occasion|announcement)|announce(?:ment)?)\b/i]
+  ].filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+}
+
+function openAnnouncementReport() {
+  const report = window.open("", "_blank");
+  if (!report) { setStatus("Please allow pop-ups to open the announcement report.", "warn"); return; }
+  const categories = ["Birthdays", "Anniversaries", "Shout-outs"];
+  const found = Object.fromEntries(categories.map(label => [label, []]));
+  const history = typeof window.historical2025RecordsForLinking === "function" ? window.historical2025RecordsForLinking() : [];
+  const byRez = new Map();
+  history.forEach(item => {
+    if (!item.matched_rez_id) return;
+    const key = String(item.matched_rez_id);
+    if (!byRez.has(key)) byRez.set(key, []);
+    byRez.get(key).push(item.reservation_comments, item.guest_comments);
+  });
+  [...reservations].sort((a,b) => String(a.rez_id).localeCompare(String(b.rez_id), undefined, {numeric:true})).forEach(record => {
+    const rez = String(record.rez_id);
+    const sources = [
+      ["Current reservation comment", record.reservation_comments],
+      ["Current guest comment", record.guest_comments],
+      ...(byRez.get(rez) || []).map(comment => ["2025 history — verify for this event", comment])
+    ];
+    const seen = new Set();
+    sources.forEach(([source, value]) => {
+      const comment = String(value || "").trim();
+      const key = (source.startsWith("2025") ? "2025|" : "current|") + comment.toLowerCase();
+      if (!comment || seen.has(key)) return;
+      seen.add(key);
+      const entry = {rez, source, comment, names:rezGuests(rez).map(g => g.guest_name).filter(Boolean).join(" / ") || "Guest name unavailable", seats:rezSeats(rez).map(a => a.seat_id).filter(Boolean).join(", ") || "Not assigned"};
+      announcementCategories(comment).forEach(label => found[label].push(entry));
+    });
+  });
+  const sections = categories.map(label => '<section><h2>'+esc(label)+' <span>('+found[label].length+')</span></h2>' + (found[label].length ? found[label].map(item => '<article class="entry"><label class="include"><input type="checkbox" checked> Include in print / PDF</label><div class="headline">'+esc(item.names)+' <span> · Reservation #'+esc(item.rez)+'</span></div><div class="meta">Seats: '+esc(item.seats)+' · '+esc(item.source)+'</div><div class="comment">'+esc(item.comment)+'</div></article>').join("") : '<p class="empty">No matching comments found.</p>') + '</section>').join("");
+  report.document.open();
+  report.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Guest celebrations and shout-outs</title><style>body{font:15px/1.45 Arial,sans-serif;color:#18252d;margin:32px auto;max-width:900px;padding:0 22px}h1{margin:0 0 4px;font-size:27px}h2{font-size:20px;border-bottom:2px solid #15887d;padding-bottom:5px;margin-top:28px}h2 span,.meta,.headline span{font-weight:normal;color:#52616a;font-size:13px}.notice{background:#eef7f5;padding:12px;border-left:4px solid #15887d}.entry{border-bottom:1px solid #d8e1e1;padding:12px 0;break-inside:avoid}.headline{font-size:16px;font-weight:bold}.comment{white-space:pre-wrap;margin-top:6px}.include{float:right;font-size:12px;color:#52616a}.empty{color:#596970}button{background:#087c70;color:white;border:0;border-radius:6px;padding:11px 16px;font-weight:bold;cursor:pointer}@media print{body{margin:0;padding:0;max-width:none;font-size:11pt}.controls,.include,.excluded{display:none!important}h2{break-after:avoid}.notice{background:none;border:0;padding:0}}</style></head><body><div class="controls"><button id="printReport">Print / Save as PDF</button><p>Uncheck any item you do not want included. In the print window, choose your printer or “Save as PDF.”</p></div><h1>Guest celebrations &amp; shout-outs</h1><div>'+esc(activeEvent()?.name || "Selected event")+' · Prepared '+esc(new Date().toLocaleString())+'</div><p class="notice">Review each original comment before announcing. Matches are suggestions, not confirmed requests. 2025 history is labeled and must be verified for this event. Comments held during import for privacy review cannot be searched here.</p>'+sections+'</body></html>');
+  report.document.close();
+  report.document.querySelector('#printReport').addEventListener('click', () => report.print());
+  report.document.querySelectorAll('.entry input').forEach(input => input.addEventListener('change', () => input.closest('.entry').classList.toggle('excluded', !input.checked)));
+}
+$('announcementReport').addEventListener('click', openAnnouncementReport);
 
 function renderAll() {
   renderRequestWorkbench();
