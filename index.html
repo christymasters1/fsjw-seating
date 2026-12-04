@@ -480,6 +480,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <button id="eventPicker" type="button" title="Return to the annual event landing page" aria-label="Return to the annual event landing page">Back to All Events</button>
         <button id="refresh">Refresh Shared Data</button>
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
+        <button id="dinnerCards" type="button">Dinner Place Cards</button>
         <button id="workBlue" class="workModeBtn" data-work-mode="blue">Needs Blue Seating <span id="blueWorkBadge" class="workBadge">0</span></button>
         <button id="workSuites" class="workModeBtn" data-work-mode="suite">Work Suites <span id="suiteWorkBadge" class="workBadge">0</span></button>
         <button id="workAda" class="workModeBtn" data-work-mode="ada">ADA Upgrades <span id="adaWorkBadge" class="workBadge">0</span></button>
@@ -1414,6 +1415,62 @@ async function loadAll({quiet=false}={}) {
     setStatus("Load failed: " + error.message, "warn");
   }
 }
+
+
+// Dinner cards use guest-specific selections saved by the RezMagic import.
+function dinnerCardsWindow(data) {
+  const byId = id => document.getElementById(id);
+  const safe = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let batch = 0;
+  let query = '';
+  let checked = new Set();
+  const list = data.guests.map(g => {
+    const seats = data.assignments.filter(a => String(a.guest_id) === String(g.id) && String(a.rez_id) === String(g.rez_id));
+    const m = seats.length === 1 && String(seats[0].seat_id || '').match(/^T(\d{3})-(\d{2})$/);
+    const choices = Array.isArray(g.dinner_choices) ? g.dinner_choices.filter(Boolean) : [];
+    return {id:String(g.id), name:g.guest_name, rez:g.rez_id, table:m ? Number(m[1]) : null, seat:m ? Number(m[2]) : null, meal:choices.length === 1 ? choices[0] : '', issue:seats.length > 1 ? 'Multiple seats — review' : !m ? 'Seat needed' : choices.length > 1 ? 'Conflicting meals — review' : !choices.length ? 'Meal needed' : ''};
+  }).sort((a,b)=>(a.table ?? 999)-(b.table ?? 999)||(a.seat ?? 999)-(b.seat ?? 999)||a.name.localeCompare(b.name));
+  function visible() { return list.filter(x => (x.name+' '+x.rez+' '+(x.table ?? '')+' '+x.meal).toLowerCase().includes(query)); }
+  function draw() {
+    const rows=visible(), pages=Math.max(1,Math.ceil(rows.length/120)); batch=Math.min(batch,pages-1);
+    const current=rows.slice(batch*120,batch*120+120);
+    byId('batchLabel').textContent='Batch '+(batch+1)+' of '+pages+' · '+current.length+' guests · up to 20 sheets';
+    byId('count').textContent=checked.size+' selected · '+Math.ceil(checked.size/6)+' sheets';
+    byId('previous').disabled=batch===0; byId('next').disabled=batch===pages-1;
+    byId('rows').innerHTML=current.map(x=>'<tr><td><input type="checkbox" data-id="'+safe(x.id)+'" '+(checked.has(x.id)?'checked':'')+' '+(x.issue?'disabled':'')+' aria-label="Select '+safe(x.name)+'"></td><td>'+safe(x.name)+'</td><td>'+safe(x.rez)+'</td><td>'+(x.table===null?'—':safe(x.table===0?'00':x.table))+'</td><td>'+(x.seat===null?'—':safe(x.seat))+'</td><td>'+safe(x.meal || '—')+'</td><td class="issue">'+safe(x.issue)+'</td></tr>').join('') || '<tr><td colspan="7">No matching guests.</td></tr>';
+    byId('selectBatch').checked=current.some(x=>!x.issue)&&current.filter(x=>!x.issue).every(x=>checked.has(x.id));
+    byId('print').disabled=!checked.size;
+  }
+  function chooseBatch(){ checked=new Set(visible().slice(batch*120,batch*120+120).filter(x=>!x.issue).map(x=>x.id)); draw(); }
+  byId('previous').onclick=()=>{batch--;chooseBatch();};
+  byId('next').onclick=()=>{batch++;chooseBatch();};
+  byId('searchCards').oninput=e=>{query=e.target.value.trim().toLowerCase();batch=0;chooseBatch();};
+  byId('selectBatch').onchange=e=>{checked=e.target.checked?new Set(visible().slice(batch*120,batch*120+120).filter(x=>!x.issue).map(x=>x.id)):new Set();draw();};
+  byId('rows').onchange=e=>{if(!e.target.matches('input[data-id]'))return; e.target.checked?checked.add(e.target.dataset.id):checked.delete(e.target.dataset.id);draw();};
+  byId('print').onclick=()=>{
+    const picked=list.filter(x=>checked.has(x.id)); if(!picked.length || picked.length>120)return;
+    const face=x=>'<div class="face"><div class="name">'+safe(x.name)+'</div><div class="seatline">Table '+safe(x.table===0?'00':x.table)+' · Seat '+safe(x.seat)+'</div><div class="meal">'+safe(x.meal)+'</div></div>';
+    let pages=''; for(let i=0;i<picked.length;i+=6){let cards='';for(let j=0;j<6;j++){const x=picked[i+j];cards+='<div class="card">'+(x?'<div class="back">'+face(x)+'</div>'+face(x):'')+'</div>';}pages+='<div class="sheet">'+cards+'</div>';}
+    byId('printArea').innerHTML=pages; window.print();
+  };
+  byId('reload').onclick=()=>{if(window.opener && !window.opener.closed){window.opener.openDinnerCards();window.close();}else{alert('Return to the seating manager and reopen Dinner Place Cards.');}};
+  chooseBatch();
+}
+async function openDinnerCards() {
+  if (activeEvent()?.id !== 'rbnye26') { setStatus('Dinner place cards are available for Rick Braun’s New Year’s Eve.', 'warn'); return; }
+  const w=window.open('', '_blank');
+  if(!w){setStatus('Allow pop-ups to open dinner place cards.','warn');return;}
+  w.document.write('<p>Loading current seating…</p>');
+  const before=lastLoad; await loadAll({quiet:true});
+  if(lastLoad===before){w.document.body.textContent='Could not refresh shared data. Close this window and try again.';return;}
+  const payload=JSON.stringify({guests,assignments}).replace(/</g,'\\u003c');
+  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Dinner Place Cards</title><style>
+    *{box-sizing:border-box}body{font:15px Arial,sans-serif;color:#152b43;margin:0;background:#f3f6fa}.controls{max-width:1100px;margin:auto;padding:24px}h1{margin:0 0 8px}p{line-height:1.4}button,input{font:inherit}button{padding:9px 13px;border:1px solid #b7c5d5;border-radius:6px;background:white;cursor:pointer}button.primary{background:#14786d;color:white;border:0}button:disabled{opacity:.45;cursor:default}.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.tools input[type=search]{padding:9px;width:260px}.notice{background:#fff5d8;padding:12px;border-radius:6px}table{background:white;width:100%;border-collapse:collapse}th,td{padding:9px;border-bottom:1px solid #dce4ec;text-align:left}.issue{color:#a33b22}.printArea{display:none}
+    @page{size:letter portrait;margin:0}@media print{html,body{margin:0;padding:0;background:white}.controls{display:none}.printArea{display:block}.sheet{position:relative;width:8.5in;height:11in;break-after:page;page-break-after:always;overflow:hidden}.sheet:last-child{break-after:auto;page-break-after:auto}.card{position:absolute;width:3.75in;height:2.875in;left:.325in;top:1.5in}.card:nth-child(2n){left:4.425in}.card:nth-child(3),.card:nth-child(4){top:4.5in}.card:nth-child(5),.card:nth-child(6){top:7.5in}.face{position:absolute;left:.15in;top:1.5875in;width:3.45in;height:1.12in;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:black;line-height:1.1;overflow:hidden}.back{position:absolute;inset:0;transform:rotate(180deg)}.name{font-size:17pt;font-weight:bold;max-height:.53in;overflow:hidden}.seatline{font-size:12pt;margin-top:4pt}.meal{font-size:11pt;margin-top:3pt}}
+  </style></head><body><main class="controls"><h1>Dinner Place Cards</h1><p>Current seating and guest meal selections · ${String(activeEvent().name).replace(/[&<>]/g,'')}</p><p class="notice">Each batch contains up to 120 guests (20 Avery 5011 sheets). Guests with a missing seat, missing meal, or conflicting information are flagged and cannot be selected. Refresh this page after seating or meal changes. Print on US Letter at <b>100% / actual size</b>, with headers and footers off. Test alignment on plain paper first.</p><div class="tools"><input id="searchCards" type="search" placeholder="Search name, reservation or table"><button id="previous">← Previous batch</button><strong id="batchLabel"></strong><button id="next">Next batch →</button><button id="reload">Refresh</button></div><div class="tools"><label><input id="selectBatch" type="checkbox"> Select this batch</label><strong id="count"></strong><button class="primary" id="print">Print selected cards</button></div><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table</th><th>Seat</th><th>Dinner</th><th>Review</th></tr></thead><tbody id="rows"></tbody></table></main><div class="printArea" id="printArea"></div><script>(${dinnerCardsWindow.toString()})(${payload});<\/script></body></html>`;
+  w.document.open();w.document.write(html);w.document.close();
+}
+$('dinnerCards').addEventListener('click', openDinnerCards);
 
 
 // Review the original comments before announcing: keyword matches can include
@@ -2577,6 +2634,7 @@ async function preflightCSV(file) {
           requests:new Set(),
           guests:new Set(),
           guestKeys:new Set(),
+          dinnerChoices:new Map(),
           created_on:"",
           start_date:"",
           end_date:"",
@@ -2646,6 +2704,13 @@ async function preflightCSV(file) {
 
       const addon = importValue(source, ["AddOnCategoryName"]);
       const addonProduct = importValue(source, ["AddOnProductName"]);
+      if (activeEvent()?.chartType === "tables" && guestDisplayName && /^dinner\s+selection$/i.test(addonProduct) && addon) {
+        const cleanedDinner = privacyClean(addon);
+        if (!cleanedDinner.flags.length && cleanedDinner.text) {
+          if (!target.dinnerChoices.has(guestKey)) target.dinnerChoices.set(guestKey, new Set());
+          target.dinnerChoices.get(guestKey).add(cleanedDinner.text);
+        }
+      }
       const assignedSeatValue = importValue(source, [
         "Thursday/Friday/Saturday Assigned Seating",
         "Assigned Seating",
@@ -3062,7 +3127,9 @@ async function executeImport() {
 
     const guestPayload = [];
     p.rezVals.forEach(v => v.guests.forEach(name => {
-      guestPayload.push({rez_id:v.rez_id, guest_name:name});
+      const row = {rez_id:v.rez_id, guest_name:name};
+      if (activeEvent()?.chartType === "tables") row.dinner_choices = [...(v.dinnerChoices.get(canonicalGuestName(name).toLowerCase()) || [])];
+      guestPayload.push(row);
     }));
     await chunkedUpsert("reservation_guests", guestPayload, "event_id,rez_id,guest_name", 100);
 
@@ -4999,3 +5066,4 @@ setInterval(() => {
 
 </body>
 </html>
+
