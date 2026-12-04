@@ -1029,7 +1029,7 @@ function normalizedPersonName(value) {
 function seatingCompanionContexts(value) {
   const contexts=[];
   String(value || "").split(/[\r\n;.!?]+/).forEach(sentence=>{
-    let text=normalizedPersonName(sentence);
+    let text=normalizedPersonName(sentence.replace(/&/g, " and "));
     if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
     // Golf pairings are separate from event seating. They must never join
     // the purple seating group or its work queue, even when a name matches.
@@ -1058,6 +1058,23 @@ function seatingCompanionContexts(value) {
   return contexts;
 }
 
+// A person's first name can also be somebody else's surname. Remove complete
+// known names and shared-surname couples from surname-only matching, even when
+// the person named in an old note has no current reservation. Full-name
+// matching still runs separately against active, uniquely matched guests.
+function seatingSurnameContexts(contexts, knownPeople) {
+  const names=[...knownPeople].filter(name=>name && name.includes(" ")).sort((a,b)=>b.length-a.length);
+  return contexts.map(context=>{
+    let remaining=context.replace(/\b([a-z0-9]+)\s+and\s+([a-z0-9]+)\s+([a-z0-9]+)\b/g,(whole,first,second,last)=>
+      knownPeople.has(first+" "+last) ? " "+last+" " : whole);
+    names.forEach(name=>{
+      const pattern=new RegExp("\\b"+name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"\\b","g");
+      remaining=remaining.replace(pattern," "+name.split(" ").at(-1)+" ");
+    });
+    return remaining.replace(/\s+/g," ").trim();
+  });
+}
+
 // Derive current-year seating relationships from RezMagic's human notes.  This
 // does not guess from a bare name: a note must contain seating language and a
 // full name or a surname that belongs to exactly one active reservation.
@@ -1071,6 +1088,8 @@ function rebuildCommentLinks() {
     byRez.get(rezId).push(guest);
   });
   const surnameRezIds = new Map();
+  const historicalForNames=typeof window.historical2025RecordsForLinking === "function" ? window.historical2025RecordsForLinking() : [];
+  const knownPeople=new Set([...activeGuests.map(g=>normalizedPersonName(g.guest_name)),...historicalForNames.map(g=>normalizedPersonName(g.guest_name))].filter(Boolean));
   activeGuests.forEach(guest => {
     const parts = normalizedPersonName(guest.guest_name).split(" ").filter(Boolean);
     const surname = parts.at(-1);
@@ -1089,6 +1108,7 @@ function rebuildCommentLinks() {
     const text = normalizedPersonName([record.reservation_comments, record.guest_comments, ...requestList(record)].join(" "));
     if (!text || !/\b(with|sit|seat|seating|together|near|beside|next to|group|table)\b/.test(text)) return;
     const contexts=activeEvent()?.id === "rbnye26" ? [record.reservation_comments,record.guest_comments].flatMap(seatingCompanionContexts) : [text];
+    const surnameContexts=activeEvent()?.id === "rbnye26" ? seatingSurnameContexts(contexts,knownPeople) : contexts;
     activeGuests.forEach(candidate => {
       const targetRez = String(candidate.rez_id);
       if (targetRez === sourceRez) return;
@@ -1097,7 +1117,7 @@ function rebuildCommentLinks() {
       const surname = parts.at(-1) || "";
       const fullMatch = full.length >= 7 && contexts.some(context=>(" " + context + " ").includes(" " + full + " "));
       const uniqueSurname = surname.length >= 4 && surnameRezIds.get(surname)?.size === 1;
-      const surnameMatch = uniqueSurname && contexts.some(context=>(" " + context + " ").includes(" " + surname + " "));
+      const surnameMatch = uniqueSurname && surnameContexts.some(context=>(" " + context + " ").includes(" " + surname + " "));
       if (fullMatch || surnameMatch) add(sourceRez, targetRez);
     });
   });
@@ -1137,6 +1157,7 @@ function rebuildSeatingGroupEdges() {
   });
   const names = new Map(), surnames = new Map();
   const historical = typeof window.historical2025RecordsForLinking === "function" ? window.historical2025RecordsForLinking() : [];
+  const knownPeople=new Set([...guests.map(g=>normalizedPersonName(g.guest_name)),...historical.map(g=>normalizedPersonName(g.guest_name))].filter(Boolean));
   const candidates = guests.concat(historical.filter(r=>r.match_method === "exact name" && active.has(String(r.matched_rez_id))).map(r=>({rez_id:r.matched_rez_id,guest_name:r.guest_name})));
   candidates.filter(g=>active.has(String(g.rez_id))).forEach(g=>{
     const id=String(g.rez_id), parts=normalizedPersonName(g.guest_name).split(" ").filter(Boolean);
@@ -1155,6 +1176,7 @@ function rebuildSeatingGroupEdges() {
       const contexts=seatingCompanionContexts(line);
       if (!contexts.length) return;
       const containsInContext=name=>contexts.some(text=>contains(text,name));
+      const surnameContexts=seatingSurnameContexts(contexts,knownPeople);
       const matched=new Set();
       names.forEach((ids,name)=>{
         if(ids.size===1 && containsInContext(name)) {
@@ -1162,7 +1184,7 @@ function rebuildSeatingGroupEdges() {
         }
       });
       surnames.forEach((ids,name)=>{
-        if(!containsInContext(name)) return;
+        if(!surnameContexts.some(text=>contains(text,name))) return;
         const others=[...ids].filter(id=>id!==source);
         if(ids.size===1 && others.length && !matched.has(others[0]))
           add(source,others[0],(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges);
