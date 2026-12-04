@@ -1501,12 +1501,36 @@ function dinnerCardsWindow(data) {
   }
   async function printCards(picked) {
     if(!picked.length || picked.length>60)return;
-    try { await document.fonts.ready; } catch (_) {}
-    renderCards(picked); window.print();
+    try { if(document.fonts) await document.fonts.ready; } catch (_) {}
+    // Keep the working page intact. Some browsers can lose a dynamically
+    // created page when it is itself the print target.
+    renderCards(picked);
+    const frame=document.createElement('iframe');
+    frame.setAttribute('title','Dinner place card print');
+    frame.style.cssText='position:fixed;width:1px;height:1px;left:-10000px;top:0;border:0';
+    document.body.appendChild(frame);
+    const target=frame.contentWindow;
+    const doc=target.document;
+    try {
+      const styles=[...document.querySelectorAll('link[rel="stylesheet"],style')].map(node=>node.outerHTML).join('');
+      const font=document.documentElement.style.getPropertyValue('--script-font');
+      doc.open();
+      doc.write('<!doctype html><html><head><meta charset="utf-8"><title>Dinner Place Cards</title>'+styles+'</head><body><div class="printArea">'+byId('printArea').innerHTML+'</div></body></html>');
+      doc.close();
+      if(font)doc.documentElement.style.setProperty('--script-font',font);
+      if(doc.fonts)try{await doc.fonts.ready;}catch(_){}
+      target.onafterprint=()=>{frame.remove();};
+      target.focus();target.print();
+    } catch(error) {
+      frame.remove();
+      pendingPrint=[]; byId('confirmPrinted').disabled=true;
+      byId('printNotice').textContent='Could not open print: '+error.message;
+    } finally {
+      renderCards(list.filter(x=>checked.has(x.id)));
+    }
   }
   byId('print').onclick=()=>{pendingPrint=list.filter(x=>checked.has(x.id)).map(x=>({id:x.id,name:x.name,table:x.table,seat:x.seat,meal:x.meal}));byId('confirmPrinted').disabled=!pendingPrint.length;byId('printNotice').textContent='After the cards print successfully, click Mark last print successful. If the printer jammed or you canceled, leave it unmarked.';return printCards(pendingPrint);};
   byId('testPrint').onclick=()=>{pendingPrint=[];byId('confirmPrinted').disabled=true;byId('printNotice').textContent='Test sheets do not change print status.';return printCards(Array.from({length:6},(_,i)=>({name:'Test Print '+(i+1),table:99,seat:i+1,meal:'Test meal'})));};
-  window.addEventListener('afterprint',()=>renderCards(list.filter(x=>checked.has(x.id))));
   byId('scriptFont').onchange=e=>{document.documentElement.style.setProperty('--script-font',e.target.value==='allura'?'Allura':'Great Vibes');renderCards(list.filter(x=>checked.has(x.id)));};
   if(document.fonts) document.fonts.ready.then(()=>renderCards(list.filter(x=>checked.has(x.id))));
   byId('reload').onclick=()=>{if(window.opener && !window.opener.closed){window.opener.openDinnerCards();window.close();}else{alert('Return to the seating manager and reopen Dinner Place Cards.');}};
