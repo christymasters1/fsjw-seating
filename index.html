@@ -1154,13 +1154,14 @@ function rebuildSeatingGroupEdges() {
   seatingGroupAmbiguous = new Map();
   if (activeEvent()?.id !== "rbnye26") return;
   const active = new Set(reservations.map(r => String(r.rez_id)));
-  const add = (a, b, evidence, confirmed, edgeMap=seatingGroupEdges) => {
+  const add = (a, b, evidence, confirmed, edgeMap=seatingGroupEdges, matchType="surname") => {
     a=String(a); b=String(b);
     if (a===b || !active.has(a) || !active.has(b)) return;
     for (const [from,to] of [[a,b],[b,a]]) {
       if (!edgeMap.has(from)) edgeMap.set(from, []);
-      if (!edgeMap.get(from).some(edge=>edge.to===to && edge.evidence===evidence))
-        edgeMap.get(from).push({to, evidence, confirmed});
+      const existing=edgeMap.get(from).find(edge=>edge.to===to && edge.evidence===evidence);
+      if (!existing) edgeMap.get(from).push({to, evidence, confirmed, matchType});
+      else if(matchType==="full") existing.matchType="full";
     }
   };
   const byGroup = new Map();
@@ -1185,6 +1186,24 @@ function rebuildSeatingGroupEdges() {
     if (full.length>=7) { if(!names.has(full)) names.set(full,new Set()); names.get(full).add(id); }
     if (surname.length>=4) { if(!surnames.has(surname)) surnames.set(surname,new Set()); surnames.get(surname).add(id); }
   });
+  const firstNames=new Map();
+  candidates.filter(g=>active.has(String(g.rez_id))).forEach(g=>{
+    const p=normalizedPersonName(g.guest_name).split(" ").filter(Boolean);
+    if(p.length<2 || p[0].length<4 || p.at(-1).length<5) return;
+    if(!firstNames.has(p[0])) firstNames.set(p[0],[]);
+    firstNames.get(p[0]).push({id:String(g.rez_id),last:p.at(-1)});
+  });
+  // A single extra/missing letter is only a suggestion, and the first name
+  // must match. In particular Kenneth Mitchel must not match Ben Mitchel.
+  const oneLetterApart=(a,b)=>{
+    if(Math.abs(a.length-b.length)!==1) return false;
+    const shorter=a.length<b.length?a:b, longer=a.length<b.length?b:a;
+    let i=0,j=0,skips=0;
+    while(i<shorter.length && j<longer.length) {
+      if(shorter[i]===longer[j]){i++;j++;} else {if(++skips>1)return false;j++;}
+    }
+    return true;
+  };
   const contains=(text,name)=>(" "+text+" ").includes(" "+name+" ");
   const matchComments=(record,year)=>{
     const source=String(year===2025 ? record.matched_rez_id : record.rez_id);
@@ -1199,9 +1218,23 @@ function rebuildSeatingGroupEdges() {
       const containsInContext=name=>nameContexts.some(text=>contains(text,name));
       const surnameContexts=seatingSurnameContexts(contexts,knownPeople);
       const matched=new Set();
+      const namedSurnames=new Set();
       names.forEach((ids,name)=>{
         if(ids.size===1 && containsInContext(name)) {
-          const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges); matched.add(target);}
+          const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges,"full"); matched.add(target);namedSurnames.add(name.split(" ").at(-1));}
+        }
+      });
+      contexts.forEach(context=>{
+        const words=context.split(/\s+/);
+        for(let i=0;i+1<words.length;i++) {
+          const first=words[i], last=words[i+1], options=firstNames.get(first)||[];
+          if(last.length<5 || names.has(first+" "+last)) continue;
+          const possible=[...new Set(options.filter(x=>x.id!==source && oneLetterApart(last,x.last)).map(x=>x.id))];
+          if(possible.length!==1 || matched.has(possible[0])) continue;
+          if(!seatingGroupAmbiguous.has(source)) seatingGroupAmbiguous.set(source,[]);
+          const items=seatingGroupAmbiguous.get(source),named=first+" "+last;
+          if(!items.some(x=>x.name===named && x.year===year && x.reason==="spelling"))
+            items.push({name:named,ids:possible,year,reason:"spelling"});
         }
       });
       surnames.forEach((ids,name)=>{
@@ -1211,7 +1244,9 @@ function rebuildSeatingGroupEdges() {
           // the possible match visible for staff review, without linking or
           // highlighting that reservation as if the people were the same.
           const possible=others.filter(id=>!matched.has(id));
-          if(possible.length && containsInContext(name)) {
+          const exactPersonNamed=namedSurnames.has(name);
+          const betterSpellingMatch=(seatingGroupAmbiguous.get(source)||[]).some(item=>item.reason==="spelling" && item.year===year && item.name.endsWith(" "+name));
+          if(possible.length && !exactPersonNamed && !betterSpellingMatch && containsInContext(name)) {
             if(!seatingGroupAmbiguous.has(source)) seatingGroupAmbiguous.set(source,[]);
             const items=seatingGroupAmbiguous.get(source);
             if(!items.some(x=>x.name===name && x.year===year && x.reason==="different-name"))
@@ -1788,7 +1823,7 @@ function renderSummary() {
   }
   if(activeEvent()?.id === "rbnye26" && selectedRez) {
     const ambiguous=seatingGroupAmbiguous.get(String(selectedRez))||[];
-    if(ambiguous.length) $("linkedSummary").innerHTML += '<div class="small">Needs review (not linked): '+esc(ambiguous.map(x=>x.name+' ('+x.year+'; #'+x.ids.join(', #')+')'+(x.reason==='different-name'?' — name in note differs':' — multiple matches')).join('; '))+'</div>';
+    if(ambiguous.length) $("linkedSummary").innerHTML += '<div class="small">Needs review (not linked): '+esc(ambiguous.map(x=>x.name+' ('+x.year+'; #'+x.ids.join(', #')+')'+(x.reason==='spelling'?' — possible spelling difference':x.reason==='different-name'?' — name in note differs':' — multiple matches')).join('; '))+'</div>';
   }
 
   let blue = 0, gold = 0, tt = 0;
@@ -4783,25 +4818,60 @@ setInterval(() => {
       for(let i=0;i<ids.length;i++) for(let j=i+1;j<ids.length;j++)
         confirmedPairs.add([ids[i],ids[j]].sort().join("|"));
     });
+    const numeric=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
+    const adjacent=new Map();
+    // Current-year exact names identify the same possible seating group. Keep
+    // weaker surname matches and older requests as review hints; they must not
+    // merge otherwise unrelated groups or turn suggestions into saved groups.
+    seatingGroupEdges.forEach((connections,from)=>connections.forEach(edge=>{
+      const start=String(from),to=String(edge.to),key=[start,to].sort().join("|");
+      if(edge.confirmed || edge.matchType!=="full" || !active.has(start) || !active.has(to) || confirmedPairs.has(key)) return;
+      if(!adjacent.has(start)) adjacent.set(start,new Set());
+      adjacent.get(start).add(to);
+    }));
+    const components=[],componentById=new Map();
+    [...adjacent.keys()].sort(numeric).forEach(start=>{
+      if(componentById.has(start)) return;
+      const ids=[],queue=[start],index=components.length;
+      componentById.set(start,index);
+      while(queue.length){
+        const id=queue.shift();ids.push(id);
+        (adjacent.get(id)||[]).forEach(next=>{
+          if(!componentById.has(next)){componentById.set(next,index);queue.push(next);}
+        });
+      }
+      components.push({ids:ids.sort(numeric),review:new Set()});
+    });
     const pairs=new Map();
-    // Show direct comment matches only. Do not turn a chain of suggestions into
-    // a confirmed group or alter the saved groups and seating assignments.
-    [seatingGroupEdges,seatingHistoricalEdges].forEach(edges=>edges.forEach((connections,from)=>{
-      connections.forEach(edge=>{
-        const to=String(edge.to), start=String(from);
-        if(edge.confirmed || !active.has(start) || !active.has(to)) return;
-        const ids=[start,to].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-        const key=[start,to].sort().join("|");
-        if(confirmedPairs.has(key)) return;
-        if(!pairs.has(key)) pairs.set(key,{ids,evidence:new Set()});
-        pairs.get(key).evidence.add(edge.evidence);
+    [seatingGroupEdges,seatingHistoricalEdges].forEach(edges=>edges.forEach((connections,from)=>connections.forEach(edge=>{
+      const start=String(from),to=String(edge.to),key=[start,to].sort().join("|");
+      if(edge.confirmed || !active.has(start) || !active.has(to) || confirmedPairs.has(key)) return;
+      const a=componentById.get(start),b=componentById.get(to);
+      if(a!==undefined && a===b) return;
+      // Only process the undirected edge once.
+      if(numeric(start,to)>0) return;
+      if(a!==undefined || b!==undefined){
+        if(a!==undefined)components[a].review.add("Possible additional #"+to+": "+edge.evidence);
+        if(b!==undefined)components[b].review.add("Possible additional #"+start+": "+edge.evidence);
+      }else{
+        if(!pairs.has(key))pairs.set(key,{ids:[start,to].sort(numeric),review:new Set()});
+        pairs.get(key).review.add(edge.evidence);
+      }
+    })));
+    components.forEach(component=>component.ids.forEach(id=>{
+      (seatingGroupAmbiguous.get(id)||[]).filter(item=>item.reason==="spelling").forEach(item=>{
+        item.ids.forEach(candidate=>{
+          if(component.ids.includes(candidate)) return;
+          const display=guestsFor(candidate).map(guest=>guest.guest_name).join(" / ");
+          component.review.add("Possible spelling match for "+item.name+": #"+candidate+(display?" "+display:"")+" ("+item.year+"; not linked)");
+        });
       });
     }));
-    return [...pairs.values()].map(({ids,evidence})=>{
+    return components.concat([...pairs.values()]).map(({ids,review})=>{
       const members=ids.map(rez_id=>({rez_id,display_name:null}));
       const people=ids.flatMap(guestsFor), placed=ids.flatMap(seatsFor);
       return {
-        group:{group_name:"Possible connection · #"+ids.join(" & #"),notes:[...evidence].join(" · "),possible:true},
+        group:{group_name:"Possible seating group · #"+ids[0],notes:[...review].join(" · "),possible:true},
         roster:{members,people,placed,unseated:Math.max(0,people.length-placed.length),firstRezId:ids[0]}
       };
     });
