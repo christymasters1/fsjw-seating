@@ -1034,9 +1034,23 @@ function normalizedPersonName(value) {
 // Only look for names in the part of a comment that actually identifies
 // seating companions. A word elsewhere in the note (such as "love" in
 // "we love our seats") is not a reference to a guest named Love.
+function seatingCommentLines(value) {
+  const lines=[];
+  String(value || "").split(/[\r\n]+/).forEach(line=>{
+    const previous=lines.at(-1)||"";
+    // A separate "and First Last" line can continue a preceding seating
+    // request. Restrict this to a name-shaped continuation and an immediately
+    // preceding relationship phrase so unrelated notes do not become links.
+    const nameContinuation=/^\s*and\s+[A-Z][A-Za-z'’.-]*(?:[ '\-][A-Z][A-Za-z'’.-]*)+(?:\s*\/[a-z]+)?\s*$/;
+    if(nameContinuation.test(line) && /\b(with|near|beside|next to)\b/i.test(previous))
+      lines[lines.length-1]=previous.trim()+" "+line.trim();
+    else lines.push(line);
+  });
+  return lines;
+}
 function seatingCompanionContexts(value) {
   const contexts=[];
-  String(value || "").split(/[\r\n;.!?]+/).forEach(sentence=>{
+  seatingCommentLines(value).flatMap(line=>line.split(/[;.!?]+/)).forEach(sentence=>{
     let text=normalizedPersonName(sentence.replace(/[&,/]/g, " and "));
     if (/\b(not|dont|do not|never|avoid|away from|separate from)\b/.test(text)) return;
     // Golf pairings are separate from event seating. They must never join
@@ -1154,13 +1168,13 @@ function rebuildSeatingGroupEdges() {
   seatingGroupAmbiguous = new Map();
   if (activeEvent()?.id !== "rbnye26") return;
   const active = new Set(reservations.map(r => String(r.rez_id)));
-  const add = (a, b, evidence, confirmed, edgeMap=seatingGroupEdges, matchType="surname") => {
+  const add = (a, b, evidence, confirmed, edgeMap=seatingGroupEdges, matchType="surname", detail=null) => {
     a=String(a); b=String(b);
     if (a===b || !active.has(a) || !active.has(b)) return;
     for (const [from,to] of [[a,b],[b,a]]) {
       if (!edgeMap.has(from)) edgeMap.set(from, []);
       const existing=edgeMap.get(from).find(edge=>edge.to===to && edge.evidence===evidence);
-      if (!existing) edgeMap.get(from).push({to, evidence, confirmed, matchType});
+      if (!existing) edgeMap.get(from).push({to, evidence, confirmed, matchType, detail});
       else if(matchType==="full") existing.matchType="full";
     }
   };
@@ -1210,7 +1224,7 @@ function rebuildSeatingGroupEdges() {
     if (!active.has(source)) return;
     // A relationship phrase and the name must occur in the same comment line.
     // General request labels and other unrelated notes cannot create links.
-    const lines=[record.reservation_comments,record.guest_comments].flatMap(x=>String(x||"").split(/[\r\n;]+/));
+    const lines=[record.reservation_comments,record.guest_comments].flatMap(seatingCommentLines).flatMap(x=>x.split(/;/));
     lines.forEach(line=>{
       const contexts=seatingCompanionContexts(line);
       if (!contexts.length) return;
@@ -1221,7 +1235,7 @@ function rebuildSeatingGroupEdges() {
       const namedSurnames=new Set();
       names.forEach((ids,name)=>{
         if(ids.size===1 && containsInContext(name)) {
-          const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges,"full"); matched.add(target);namedSurnames.add(name.split(" ").at(-1));}
+          const target=[...ids][0]; if(target!==source){add(source,target,(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges,"full",{sourceRez:source,namedRez:target,year,comment:line.trim()}); matched.add(target);namedSurnames.add(name.split(" ").at(-1));}
         }
       });
       contexts.forEach(context=>{
@@ -1255,7 +1269,7 @@ function rebuildSeatingGroupEdges() {
           return;
         }
         if(ids.size===1 && others.length && !matched.has(others[0]))
-          add(source,others[0],(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges);
+          add(source,others[0],(year===2025 ? "2025 comment for #" : "Reservation #")+source+": "+line.trim(),false,year===2025 ? seatingHistoricalEdges : seatingGroupEdges,"surname",{sourceRez:source,namedRez:others[0],year,comment:line.trim()});
         else if(ids.size>1 && others.some(id=>!matched.has(id))) {
           if(!seatingGroupAmbiguous.has(source)) seatingGroupAmbiguous.set(source,[]);
           seatingGroupAmbiguous.get(source).push({name,ids:others,year});
@@ -4749,6 +4763,41 @@ setInterval(() => {
       ? '<div class="groupsGlanceComment"><b>'+label+'</b>'+safe(comments.join(" · "))+'</div>' : "";
     return year("2026",comments2026)+year("2025",comments2025) || '<span class="groupsGlanceNoComment">None recorded</span>';
   }
+  function groupConnectionEvidence(rezId,members,group){
+    const id=String(rezId), ids=new Set(members.map(member=>String(member.rez_id)));
+    const incoming=new Map(), outgoing=new Map();
+    [seatingGroupEdges,seatingHistoricalEdges].forEach(edges=>{
+      (edges.get(id)||[]).forEach(edge=>{
+        const detail=edge.detail;
+        if(!detail || !ids.has(String(detail.sourceRez)) || !ids.has(String(detail.namedRez))) return;
+        const source=String(detail.sourceRez), named=String(detail.namedRez);
+        const key=detail.year+"|"+source+"|"+detail.comment;
+        if(named===id && source!==id){
+          if(!incoming.has(key)) incoming.set(key,{...detail,possible:edge.matchType!=="full"});
+          else if(edge.matchType==="full") incoming.get(key).possible=false;
+        }
+        if(source===id && named!==id){
+          if(!outgoing.has(key)) outgoing.set(key,{...detail,targets:new Set(),possible:false});
+          outgoing.get(key).targets.add(named);
+          if(edge.matchType!=="full") outgoing.get(key).possible=true;
+        }
+      });
+    });
+    const entries=[];
+    incoming.forEach(detail=>{
+      const people=guestsFor(detail.sourceRez).map(guest=>guest.guest_name).join(" / ")||"Reservation";
+      const year=detail.year===2025?"2025 · prior year, review":"2026";
+      const label=year+" · "+(detail.possible?"Possible mention in":"Comment on")+" "+people+" (#"+detail.sourceRez+(detail.year===2025?", current reservation":"")+")";
+      entries.push('<div class="groupsGlanceComment"><b>'+safe(label)+'</b>'+safe(detail.comment)+'</div>');
+    });
+    outgoing.forEach(detail=>{
+      const year=detail.year===2025?"2025 · prior year, review":"2026";
+      const label=year+" · "+(detail.year===2025?"Comment matched to this reservation":"This reservation's comment")+" mentions "+[...detail.targets].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(target=>"#"+target).join(", ")+(detail.possible?" (possible match)":"");
+      entries.push('<div class="groupsGlanceComment"><b>'+safe(label)+'</b>'+safe(detail.comment)+'</div>');
+    });
+    if(entries.length) return entries.join("");
+    return '<span class="groupsGlanceNoComment">'+safe(group.possible?"Connected through another reservation; review the group's comments.":"Saved group membership; no direct comment identified.")+'</span>';
+  }
   function connectedGroupRezIds(groupId){
     const activeRezIds=new Set((reservations || []).map(reservation=>String(reservation.rez_id)));
     const seen=new Set(membersFor(groupId).map(member=>String(member.rez_id)));
@@ -4801,12 +4850,12 @@ setInterval(() => {
     const rows=members.map(member=>{
       const guests=guestsFor(member.rez_id);
       const seatCodes=seatsFor(member.rez_id).map(seat=>seat.working_seat||seat.rezmagic_seat||seat.seat_id).filter(Boolean);
-      return '<tr><td><button type="button" class="groupsGlanceRez" data-open-rez="'+safe(member.rez_id)+'">#'+safe(member.rez_id)+'</button></td><td>'+safe(reservationDateFor(member.rez_id))+'</td><td>'+safe(guests.map(guest=>guest.guest_name).join(" / ")||member.display_name||"Guest name not available")+'</td><td>'+safe(seatCodes.join(" · ")||"Not seated")+'</td><td>'+groupComments(member.rez_id)+'</td></tr>';
+      return '<tr><td><button type="button" class="groupsGlanceRez" data-open-rez="'+safe(member.rez_id)+'">#'+safe(member.rez_id)+'</button></td><td>'+safe(reservationDateFor(member.rez_id))+'</td><td>'+safe(guests.map(guest=>guest.guest_name).join(" / ")||member.display_name||"Guest name not available")+'</td><td>'+safe(seatCodes.join(" · ")||"Not seated")+'</td><td>'+groupConnectionEvidence(member.rez_id,members,group)+'</td><td>'+groupComments(member.rez_id)+'</td></tr>';
     }).join("");
     return '<article class="groupsGlanceCard">'+
       '<div class="groupsGlanceHead"><div><div class="kicker">'+(group.possible?"Possible connection · review comments":"Named seating group")+'</div><h3>'+safe(group.group_name||"Unnamed group")+'</h3>'+(group.notes?'<p>'+safe(group.notes)+'</p>':"")+'</div><button type="button" data-open-group="'+safe(members[0]?.rez_id||"")+'">'+(isGroupsWindow?"Show on map tab":"Open on map")+'</button></div>'+
       '<div class="groupsGlanceStats"><span><b>'+members.length+'</b> reservations</span><span><b>'+people.length+'</b> guests</span><span class="'+(unseated?'warn':'ok')+'"><b>'+unseated+'</b> unseated</span></div>'+
-      '<div class="groupsGlanceScroll"><table><thead><tr><th>Rez #</th><th>Rez Date</th><th>Guests</th><th>Seats</th><th>Comments</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+      '<div class="groupsGlanceScroll"><table><thead><tr><th>Rez #</th><th>Rez Date</th><th>Guests</th><th>Seats</th><th>Why they’re grouped</th><th>Their comments</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '</article>';
   }
   function possibleRbnyeGroups(){
@@ -4921,6 +4970,7 @@ setInterval(() => {
   style.textContent=`
     .actions>#groupsAtGlance{order:21;border-color:#7c4db4;background:#f8f3ff;color:#49226f}
     .groupsGlancePageOpen #app .app>:not(#groupsAtGlancePage){display:none!important}.groupsGlancePage{max-width:1500px;margin:0 auto;padding:8px 0 36px}.groupsGlancePageHead{display:flex;align-items:flex-start;justify-content:space-between;gap:22px;background:#fff;border-bottom:1px solid var(--line);padding:14px 0 18px}.groupsGlancePageHead h2{margin:3px 0 0;color:var(--navy);font-size:32px}.groupsGlancePageHead p{margin:8px 0 0;max-width:900px;color:var(--muted);font-size:16px;line-height:1.45}.groupsGlanceBack{flex:none;border:1px solid #cbb4e5;background:#f8f3ff;color:#49226f;border-radius:8px;padding:10px 13px;font-size:13px;font-weight:800}.groupsGlanceList{display:grid;gap:16px;margin-top:18px}.groupsGlanceCard{border:1px solid var(--line);border-left:6px solid var(--linked);border-radius:11px;padding:18px;background:#fff}.groupsGlanceHead{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}.groupsGlanceHead h3{margin:3px 0 0;color:var(--navy);font-size:23px}.groupsGlanceHead p{margin:7px 0 0;color:var(--muted);font-size:14px;line-height:1.45}.groupsGlanceHead button{flex:none;border:1px solid #cbb4e5;background:#f8f3ff;color:#49226f;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:800}.groupsGlanceStats{display:flex;flex-wrap:wrap;gap:9px;margin:15px 0}.groupsGlanceStats span{border-radius:999px;background:#f4f6f9;color:var(--navy);padding:6px 10px;font-size:13px}.groupsGlanceStats span.warn{background:#fff0d9;color:#895600}.groupsGlanceStats span.ok{background:#e8f6ee;color:#17653d}.groupsGlanceScroll{overflow:auto}.groupsGlanceScroll table{width:100%;border-collapse:collapse;min-width:1280px;font-size:14px}.groupsGlanceScroll th,.groupsGlanceScroll td{border-top:1px solid var(--line);padding:11px 10px;text-align:left;vertical-align:top;line-height:1.4}.groupsGlanceScroll th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em}.groupsGlanceScroll td:first-child{width:135px}.groupsGlanceScroll td:nth-child(2){width:135px;white-space:nowrap}.groupsGlanceScroll td:nth-child(3){width:28%}.groupsGlanceScroll td:nth-child(4){width:150px}.groupsGlanceScroll td:last-child{min-width:360px}.groupsGlanceRez{border:0;background:transparent;color:var(--navy);padding:0;font:inherit;font-weight:900;text-decoration:underline;text-underline-offset:3px}.groupsGlanceRez:hover{color:#49226f}.groupsGlanceComment{margin:0 0 9px;line-height:1.45}.groupsGlanceComment:last-child{margin-bottom:0}.groupsGlanceComment b{display:block;color:var(--navy);font-size:11px;letter-spacing:.04em;margin-bottom:2px}.groupsGlanceNoComment{color:var(--muted);font-size:13px}.groupsGlanceEmpty{padding:20px;color:var(--muted);font-size:14px;border:1px dashed var(--line);border-radius:8px;background:#fff}
+    .groupsGlanceScroll table{min-width:1280px;table-layout:fixed}.groupsGlanceScroll th:first-child,.groupsGlanceScroll td:first-child{width:100px}.groupsGlanceScroll th:nth-child(2),.groupsGlanceScroll td:nth-child(2){width:115px}.groupsGlanceScroll th:nth-child(3),.groupsGlanceScroll td:nth-child(3){width:190px}.groupsGlanceScroll th:nth-child(4),.groupsGlanceScroll td:nth-child(4){width:140px}.groupsGlanceScroll th:nth-child(5),.groupsGlanceScroll td:nth-child(5),.groupsGlanceScroll th:nth-child(6),.groupsGlanceScroll td:nth-child(6){width:auto;min-width:0;overflow-wrap:anywhere}
     @media(max-width:700px){.groupsGlancePage{padding:0 0 24px}.groupsGlancePageHead{display:block}.groupsGlancePageHead h2{font-size:26px}.groupsGlancePageHead p{font-size:14px}.groupsGlanceBack{margin-top:12px}.groupsGlanceHead{display:block}.groupsGlanceHead button{margin-top:12px}}
   `;
   document.head.appendChild(style);
