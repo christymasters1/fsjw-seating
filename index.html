@@ -1063,7 +1063,7 @@ function seatingCompanionContexts(value) {
       if (!seating || /\bgolf\s*$/.test(text.slice(0,seating.index))) return;
       text=text.slice(seating.index).split(/\b(?:golf|golfing|golfer|golfers|foursome|tee time)\b/)[0];
     }
-    const marker=/\b(?:with|near|beside|next to)\b/g;
+    const marker=/\b(?:with|near|beside|next to|group\s+includes?)\b/g;
     let match;
     while ((match=marker.exec(text))) {
       let target=text.slice(match.index+match[0].length);
