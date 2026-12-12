@@ -913,19 +913,59 @@ function eventScopedOptions(path, options) {
   });
 }
 
+let sessionRefreshPromise = null;
+async function refreshSession(failedToken) {
+  if (sessionRefreshPromise) return sessionRefreshPromise;
+  const refresh = async () => {
+    const stored = getSession();
+    if (!session) throw new Error("You are not signed in.");
+    // Another tab may already have rotated the shared refresh token.
+    if (stored?.access_token && stored.access_token !== failedToken) {
+      session = stored;
+      return;
+    }
+    const token = stored?.refresh_token || session.refresh_token;
+    if (!token) throw new Error("Your session cannot be renewed. Please sign in again.");
+    const response = await fetch(SB_URL + "/auth/v1/token?grant_type=refresh_token", {
+      method:"POST", headers:{apikey:SB_KEY, "Content-Type":"application/json"},
+      body:JSON.stringify({refresh_token:token})
+    });
+    if (!response.ok) {
+      // Keep the session on network/server failures so a temporary outage
+      // doesn't erase it. Only a rejected refresh token requires sign-in.
+      if (response.status === 400 || response.status === 401) {
+        saveSession(null); session=null; showApp();
+        throw new Error("Your session expired. Please sign in again.");
+      }
+      throw new Error("Could not renew your session. Please try again.");
+    }
+    const data=await response.json();
+    if (!session) throw new Error("You are not signed in.");
+    session=data;
+    saveSession(data);
+  };
+  sessionRefreshPromise = (navigator.locks
+    ? navigator.locks.request("fsjw-session-refresh", refresh)
+    : refresh()).finally(()=>{sessionRefreshPromise=null;});
+  return sessionRefreshPromise;
+}
+
 async function api(path, options={}) {
   const scopedPath = eventScopedPath(path);
   const scopedOptions = eventScopedOptions(path, options);
-  const headers = authHeaders(Object.assign({"Content-Type":"application/json"}, scopedOptions.headers || {}));
-  const response = await fetch(SB_URL + "/rest/v1/" + scopedPath, Object.assign({}, scopedOptions, {headers}));
+  const run = () => {
+    const headers = authHeaders(Object.assign({"Content-Type":"application/json"}, scopedOptions.headers || {}));
+    return fetch(SB_URL + "/rest/v1/" + scopedPath, Object.assign({}, scopedOptions, {headers}));
+  };
+  const originalToken=session?.access_token;
+  let response = await run();
+  if (response.status === 401) {
+    await refreshSession(originalToken);
+    response = await run();
+  }
   if (!response.ok) {
     const detail = (await response.text()) || "Request failed";
-    if (response.status === 401) {
-      saveSession(null);
-      session = null;
-      showApp();
-      throw new Error("Your session expired. Please sign in again.");
-    }
+    if (response.status === 401) throw new Error("Your session could not be verified. Please sign in again if this continues.");
     throw new Error("HTTP " + response.status + ": " + detail);
   }
   if (response.status === 204) return null;
