@@ -480,6 +480,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <button id="eventPicker" type="button" title="Return to the annual event landing page" aria-label="Return to the annual event landing page">Back to All Events</button>
         <button id="refresh">Refresh Shared Data</button>
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
+        <button id="hotelCommentChanges" type="button">Hotel Comment Changes</button>
         <button id="dinnerCards" type="button">Dinner Place Cards</button>
         <button id="workBlue" class="workModeBtn" data-work-mode="blue">Needs Blue Seating <span id="blueWorkBadge" class="workBadge">0</span></button>
         <button id="workSeatUpgrade" class="workModeBtn" data-work-mode="seatupgrade">Seat Gold to Blue <span id="seatUpgradeBadge" class="workBadge">0</span></button>
@@ -1654,6 +1655,85 @@ function openAnnouncementReport() {
   report.document.querySelectorAll('.entry input').forEach(input => input.addEventListener('change', () => input.closest('.entry').classList.toggle('excluded', !input.checked)));
 }
 $('announcementReport').addEventListener('click', openAnnouncementReport);
+
+// Hotel comment comparison reads both selected files locally and never changes reservations.
+function openHotelCommentComparison() {
+  if (activeEvent()?.chartType !== 'tables') { setStatus('Open RBNYE to compare hotel comments.', 'warn'); return; }
+  const w = window.open('', '_blank');
+  if (!w) { setStatus('Please allow pop-ups to open the hotel comment comparison.', 'warn'); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Hotel comment changes</title><style>body{font:14px Arial,sans-serif;color:#18252d;margin:24px}h1{font-size:24px}label{display:block;margin:12px 0}button{background:#087c70;color:white;border:0;border-radius:5px;padding:10px;margin:6px 8px 6px 0;cursor:pointer}table{border-collapse:collapse;width:100%;table-layout:fixed}th{background:#233b50;color:white;text-align:left}th,td{padding:8px;vertical-align:top;border-bottom:1px solid #ddd;white-space:pre-wrap;overflow-wrap:anywhere}tbody tr:nth-child(even){background:#edf3f6}.rez{width:8%}.names{width:16%}.change{width:28%}.comment{width:24%}.notice{color:#4b5961} @media print{.controls{display:none}body{margin:0}table{font-size:9pt}tr{break-inside:avoid}thead{display:table-header-group}}</style></head><body><h1>Hotel comment changes since November 30</h1><div class="controls"><label>November 30 hotel rooming list (.xlsx): <input id="baseline" type="file" accept=".xlsx,.xls"></label><label>Current RezMagic add-on export (.csv or .xlsx): <input id="current" type="file" accept=".csv,.xlsx"></label><button id="compare">Compare comments</button><button id="print">Print / Save as PDF</button><button id="excel">Download for Excel</button></div><p class="notice" id="notice">Choose both files to compare. Files are read on your computer; no reservation data is changed.</p><div id="results"></div></body></html>`);
+  w.document.close();
+  const $w = id => w.document.getElementById(id);
+  let reportRows = [];
+  const normalized = value => String(value || '').replace(/\s+/g, ' ').trim();
+  function describeChange(before, after) {
+    const old = normalized(before), now = normalized(after);
+    if (old === now) return '';
+    if (!old) return 'Added: ' + now;
+    if (!now) return 'Removed: ' + old;
+    if (now.startsWith(old)) return 'Added: ' + now.slice(old.length).trim();
+    return 'Was: ' + old + '\nNow: ' + now;
+  }
+  $w('compare').onclick = async () => {
+    try {
+      const baseline = $w('baseline').files[0], current = $w('current').files[0];
+      if (!baseline || !current) throw new Error('Select both the November 30 list and current export.');
+      if (!window.XLSX) throw new Error('The Excel reader could not load. Reconnect and try again.');
+      const book = XLSX.read(await baseline.arrayBuffer(), {type:'array'});
+      const matrix = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {header:1, defval:'', raw:false});
+      if (!matrix.slice(0,10).some(row=>row.some(x=>/rick braun/i.test(String(x))))) throw new Error('Choose the RBNYE hotel rooming list.');
+      const hi = matrix.findIndex(row => row.some(x => /^rez\s*#$/i.test(String(x).trim())) && row.some(x => /^rez\s*comments$/i.test(String(x).trim())));
+      if (hi < 0) throw new Error('The hotel list must include Rez #, Rez Comments and Passenger Comments.');
+      const heads = matrix[hi].map(x => String(x).trim().toLowerCase());
+      const ix = heads.indexOf('rez #'), ir = heads.indexOf('rez comments'), ip = heads.indexOf('passenger comments');
+      if (ip < 0) throw new Error('The hotel list is missing Passenger Comments.');
+      const old = new Map();
+      matrix.slice(hi+1).forEach(row => { const id = String(row[ix] || '').trim(); if (/^\d+$/.test(id)) { if (old.has(id)) throw new Error('Duplicate reservation number in hotel list: ' + id); old.set(id, {rez:String(row[ir] || ''), guest:String(row[ip] || '')}); } });
+      if (!old.size) throw new Error('No reservation numbers found in the hotel list.');
+      const parsed = await parseRezMagicFile(current);
+      const needed = ['RezId1','PartyName','RezComments','GuestComments'];
+      const missing = needed.filter(h => !parsed.headers.includes(h));
+      if (missing.length) throw new Error('Current export is missing: ' + missing.join(', '));
+      if (!parsed.rows.some(row=>/rick braun/i.test(String(row.ProductName || ''))) || parsed.rows.some(row=>row.ProductName && !/rick braun/i.test(String(row.ProductName)))) throw new Error('Choose the current RBNYE add-on export for this comparison.');
+      const cur = new Map();
+      parsed.rows.forEach(row => {
+        const id=String(row.RezId1 || '').trim(); if (!id) return;
+        if (!cur.has(id)) cur.set(id, {names:new Set(), rez:new Map(), guest:new Map(), statuses:new Set()});
+        const item=cur.get(id); if (row.PartyName) item.names.add(String(row.PartyName).trim());
+        if (normalized(row.RezComments)) item.rez.set(normalized(row.RezComments),String(row.RezComments).trim());
+        if (normalized(row.GuestComments)) item.guest.set(normalized(row.GuestComments),String(row.GuestComments).trim());
+        const status=importReservationStatus(row); if(status) item.statuses.add(status);
+      });
+      if (!cur.size) throw new Error('No reservation numbers found in the current export.');
+      const conflicts=[...cur].filter(([,v]) => v.rez.size>1 || v.guest.size>1).map(([id])=>id);
+      if (conflicts.length) throw new Error('Conflicting comments for reservation(s): '+conflicts.join(', ')+'. Please review the export.');
+      reportRows=[];
+      [...cur].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([id,v])=>{
+        if ([...v.statuses].some(isCancelledReservationStatus)) return;
+        const rez=[...v.rez.values()][0] || '', guest=[...v.guest.values()][0] || '', prior=old.get(id);
+        let changes=[];
+        if (!prior) { if (!rez && !guest) return; changes.push('New reservation since 11/30'); }
+        const a=describeChange(prior?.rez,rez), b=describeChange(prior?.guest,guest);
+        if (a) changes.push('Reservation comments:\n'+a);
+        if (b) changes.push('Passenger comments:\n'+b);
+        if (changes.length) reportRows.push([id,[...v.names].filter(Boolean).sort().join(', '),changes.join('\n\n'),rez,guest]);
+      });
+      const absent=[...old.keys()].filter(id=>!cur.has(id)).length;
+      $w('notice').textContent=reportRows.length+' reservations with changes or new comments. '+absent+' reservations on the earlier list are absent from the current export and excluded; absence does not confirm cancellation. Cancellation status is used only if present in the export.';
+      $w('results').innerHTML='<table><thead><tr><th class="rez">Reservation #</th><th class="names">Guest names</th><th class="change">Specific changes since 11/30</th><th class="comment">Current reservation comments</th><th class="comment">Current passenger comments</th></tr></thead><tbody>'+reportRows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+    } catch(error) { reportRows=[]; $w('results').textContent=''; $w('notice').textContent=error.message || 'Unable to compare the files.'; }
+  };
+  $w('print').onclick=()=>w.print();
+  $w('excel').onclick=()=>{
+    if(!reportRows.length){$w('notice').textContent='Compare the files before downloading.';return;}
+    const rows=[['Reservation #','Guest names','Specific changes since 11/30','Current reservation comments','Current passenger comments'],...reportRows];
+    const safe=v=>{let s=String(v || '');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+    const blob=new Blob(['\ufeff'+rows.map(row=>row.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+    const url=URL.createObjectURL(blob),a=w.document.createElement('a');a.href=url;a.download='RBNYE_Hotel_Comment_Changes.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+}
+$('hotelCommentChanges').addEventListener('click', openHotelCommentComparison);
+
 
 function renderAll() {
   renderRequestWorkbench();
