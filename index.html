@@ -482,6 +482,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
         <button id="hotelCommentChanges" type="button">Hotel Comment Changes</button>
         <button id="dinnerCards" type="button">Dinner Place Cards</button>
+        <button id="workGold" class="workModeBtn" data-work-mode="gold">Seat Next · Gold <span id="goldWorkBadge" class="workBadge">0</span></button>
         <button id="workBlue" class="workModeBtn" data-work-mode="blue">Needs Blue Seating <span id="blueWorkBadge" class="workBadge">0</span></button>
         <button id="workSeatUpgrade" class="workModeBtn" data-work-mode="seatupgrade">Seat Gold to Blue <span id="seatUpgradeBadge" class="workBadge">0</span></button>
         <button id="workSuites" class="workModeBtn" data-work-mode="suite">Work Suites <span id="suiteWorkBadge" class="workBadge">0</span></button>
@@ -3999,15 +4000,33 @@ setInterval(() => {
     return String(row.rez_id);
   }
 
+  // Gold seating starts with the same unseated reservations as Seat Next.
+  // Exclude blue indicators and booked or requested suites using current data.
+  function needsGoldSeating(record){
+    const id=String(record.rez_id), people=rezGuests(id), seats=rezSeats(id);
+    if(!people.length || seats.length>=people.length) return false;
+    if(seats.some(seat=>seatingSection(seat.seat_id)==="blue")) return false;
+    const room=roomInventoryDetails(record);
+    const roomName=[room?.categoryName,record.category_name,record.room_type,record.room_type_name].filter(Boolean).join(" ");
+    if(/\bsuite\b/i.test(roomName) || isSuiteRequest(record)) return false;
+    const requests=requestList(record);
+    if(requests.some(item=>/\bseat(?:ing)?\s+upgrade\s+request\b/i.test(String(item)))) return false;
+    if(/^(yes|true|1)\b/i.test(String(record.seat_upgrade_status||"").trim())) return false;
+    const comments=[record.reservation_comments,record.guest_comments,...requests].filter(Boolean).join(" ");
+    if(/\bneeds?\s+blue\s+seat(?:ing|s)?\b/i.test(comments)) return false;
+    return latestRequestStatus(id,"seating")!=="resolved";
+  }
+
   window.activeWorkRows=function(mode){
     let rows=[];
-    if(mode==="genpop") rows=[...reservations].sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true,sensitivity:"base"}));
+    if(mode==="gold") rows=reservations.filter(needsGoldSeating).sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true,sensitivity:"base"}));
+    else if(mode==="genpop") rows=[...reservations].sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true,sensitivity:"base"}));
     else if(mode==="blue") rows=[...reservations].filter(r=>[r.reservation_comments,r.guest_comments].some(comment=>/\bneeds?\s+blue\s+seat(?:ing|s)?\b/i.test(String(comment||"")))).sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true,sensitivity:"base"}));
     else if(mode==="seatupgrade") rows=[...reservations].filter(r=>requestList(r).some(x=>/\bseat(?:ing)?\s+upgrade\s+request\b/i.test(String(x)))).sort((a,b)=>String(a.rez_id).localeCompare(String(b.rez_id),undefined,{numeric:true}));
     else if(mode==="suite") rows=suiteRequestRows();
     else if(mode==="ada"||mode==="king") rows=roomRequestRows(mode);
     else if(mode==="group") rows=groupRequestRows();
-    const statusType=mode==="genpop"?"seating":queueRequestType(mode);
+    const statusType=(mode==="genpop"||mode==="gold")?"seating":queueRequestType(mode);
     return rows.filter(r=>latestRequestStatus(workRowRezId(r),statusType)!=="resolved");
   };
 
@@ -4046,13 +4065,14 @@ setInterval(() => {
     if(searchMode) searchMode.style.display="block";
     if(rightRail) rightRail.classList.remove("workQueueOpen");
     const blueActive=activeWorkRows("blue"),suiteActive=activeWorkRows("suite"),adaActive=activeWorkRows("ada"),kingActive=activeWorkRows("king"),groupActive=activeWorkRows("group");
+    const goldBadge=document.getElementById("goldWorkBadge");if(goldBadge)goldBadge.textContent=activeWorkRows("gold").length;
     const upgradeBadge=document.getElementById("seatUpgradeBadge");if(upgradeBadge)upgradeBadge.textContent=activeWorkRows("seatupgrade").length;
     const bb=document.getElementById("blueWorkBadge"),sb=document.getElementById("suiteWorkBadge"),ab=document.getElementById("adaWorkBadge"),kb=document.getElementById("kingWorkBadge"),gb=document.getElementById("groupWorkBadge");if(bb)bb.textContent=blueActive.length;if(sb)sb.textContent=suiteActive.length;if(ab)ab.textContent=adaActive.length;if(kb)kb.textContent=kingActive.length;if(gb)gb.textContent=groupActive.length;
     document.querySelectorAll("[data-work-mode]").forEach(button=>{button.classList.toggle("active",button.dataset.workMode===requestView);button.onclick=()=>{requestView=button.dataset.workMode;localStorage.setItem("fsjw_work_mode",requestView);workSearch="";const rows=activeWorkRows(requestView);if(rows.length&&!new Set(rows.map(workRowRezId)).has(String(selectedRez))){selectedRez=String(workRowRezId(rows[0]));const gs=rezGuests(selectedRez);selectedGuest=gs[0]?.id||null;}renderAll();};});
     if(backToSeatNext)backToSeatNext.onclick=()=>{requestView="";localStorage.removeItem("fsjw_work_mode");workSearch="";renderAll();};
     if(!requestView){if(searchMode)searchMode.style.display="block";if(seatNextPanel)seatNextPanel.style.display="block";queueMode.style.display="none";if(rightRail)rightRail.classList.remove("workQueueOpen");return;}
     if(searchMode)searchMode.style.display="block";if(seatNextPanel)seatNextPanel.style.display="none";queueMode.style.display="block";
-    const labels={seatupgrade:"Seat Upgrade Requests · Gold to Blue",blue:"Needs Blue Seating",genpop:"Gen Pop — Seating Still Open",suite:"Suite Upgrade Queue",ada:"ADA Upgrade Queue",king:"King Upgrade Queue",room:"Room Upgrade Queue",group:"Group Seating Queue"};document.getElementById("workQueueTitle").textContent=labels[requestView]||"Work Queue";
+    const labels={gold:"Seat Next · Gold",seatupgrade:"Seat Upgrade Requests · Gold to Blue",blue:"Needs Blue Seating",genpop:"Gen Pop — Seating Still Open",suite:"Suite Upgrade Queue",ada:"ADA Upgrade Queue",king:"King Upgrade Queue",room:"Room Upgrade Queue",group:"Group Seating Queue"};document.getElementById("workQueueTitle").textContent=labels[requestView]||"Work Queue";
     const queueHead=document.querySelector("#workQueueMode .workQueueHead");
     let genPopButton=document.getElementById("genPopQueueBtn");
     if(requestView!=="genpop"){
@@ -4060,11 +4080,14 @@ setInterval(() => {
       genPopButton.onclick=()=>{requestView="genpop";localStorage.setItem("fsjw_work_mode",requestView);renderAll();};
     }else if(genPopButton)genPopButton.remove();
     const oldSearch=document.getElementById("workQueueSearch");if(oldSearch)oldSearch.remove();
-    const allRows=activeWorkRows(requestView),rows=allRows,visible=(requestView==="suite"||requestView==="blue"||requestView==="group"||requestView==="seatupgrade")?rows:rows.slice(0,5);
+    const allRows=activeWorkRows(requestView),rows=allRows,visible=(requestView==="gold"||requestView==="suite"||requestView==="blue"||requestView==="group"||requestView==="seatupgrade")?rows:rows.slice(0,5);
     const roomAvailability=document.getElementById("roomAvailabilityPanel");
     if(roomAvailability&&roomAvailability.parentElement!==queueMode)queueMode.insertBefore(roomAvailability,cardsHost);
     if(roomAvailability)roomAvailability.style.display=(requestView==="suite"||requestView==="ada"||requestView==="king")?"block":"none";
-    if(requestView==="genpop"){
+    if(requestView==="gold"){
+      metricsHost.innerHTML='<div class="workMiniMetric sellable"><b>'+allRows.length+'</b><span>Reservations needing gold seats</span></div>';
+      infoHost.textContent="Unseated reservations in reservation-number order. Known blue seating, seat upgrades, and booked or requested suites are excluded. Check the reservation details before seating.";
+    }else if(requestView==="genpop"){
       metricsHost.innerHTML='<div class="workMiniMetric sellable"><b>'+allRows.length+'</b><span>Reservations with seating still open</span></div><div class="workMiniMetric"><b>'+Math.min(5,allRows.length)+'</b><span>Reservations shown now</span></div>';
       infoHost.textContent="This is the safety-net seating list. It includes every reservation not explicitly marked Seating Complete—blue, yellow, suite, paid upgrade, or unassigned—by lowest reservation number.";
     }else if(requestView==="blue"){
@@ -4083,8 +4106,8 @@ setInterval(() => {
     }else{
       const people=allRows.reduce((s,r)=>s+Number(r.guestCount||0),0);metricsHost.innerHTML='<div class="workMiniMetric"><b>'+allRows.length+'</b><span>Open seating groups</span></div><div class="workMiniMetric"><b>'+people+'</b><span>Guests in open groups</span></div>';infoHost.textContent="Lowest reservation number first. Group Seating Complete means the reservation's seating is finalized and removes it from both Group Seating and Gen Pop.";
     }
-    cardsHost.innerHTML=visible.length?visible.map((r,index)=>{const rezId=workRowRezId(r),isGroup=requestView==="group",status=latestRequestStatus(rezId,requestView),names=isGroup?r.names:rezGuests(rezId).map(g=>g.guest_name).join(" / "),party=isGroup?r.guestCount:rezGuestCount(rezId),record=rezRecord(rezId),typeLabel=requestView==="ada"?"ADA":requestView==="king"?"King":"Room",copy=requestView==="blue"?[record?.reservation_comments,record?.guest_comments].filter(c=>/\bneeds?\s+blue\s+seat(?:ing|s)?\b/i.test(String(c||""))).join(" · "):isGroup?(r.memberIds.length+" linked reservations"):(requestText(record)||(requestView==="genpop"?"Seating still open":requestView==="suite"?"Suite request":typeLabel+" upgrade request")),need=requestView==="suite"?Math.max(0,party-blueSeatsForRez(rezId)):0,active=String(selectedRez)===String(rezId)?" active":"",statusClass=String(status||"pending").replace(/[^a-z_]/g,"");return '<div class="workCard'+active+'" data-work-rez="'+esc(rezId)+'"><div class="workCardTop"><div class="workCardRez">'+(index===0?'WORK NOW · ':'')+'#'+esc(rezId)+'</div><span class="workCardStatus '+esc(statusClass)+'">'+esc(String(status||"pending").replace(/_/g," "))+'</span></div><div class="workCardNames">'+esc(names||"No guest name")+'</div><div class="workCardMeta">'+party+' guest'+(party===1?'':'s')+(isGroup?' · '+r.memberIds.map(id=>'#'+id).join(', '):' · reserved '+esc(formatRequestDate(r)))+'</div><div class="workCardRequest">'+esc(copy)+'</div>'+(requestView==="suite"?'<div class="workCardBlue">Needs '+need+' blue seat'+(need===1?'':'s')+'</div>':'')+'<div class="workCardActions">'+((requestView==="genpop"||requestView==="blue")?"":'<label class="workStatusField"><span>Request status</span><select class="workStatusSelect" data-type="'+esc(requestView)+'" data-rez="'+esc(rezId)+'">'+workStatusOptions(requestView,status)+'</select></label>')+'<button class="workOpen" data-open-rez="'+esc(rezId)+'">Open Reservation</button>'+(requestView==="seatupgrade"?'<button class="workResolve" data-type="seatupgrade" data-rez="'+esc(rezId)+'">Seat Upgrade Complete</button>':requestView==="blue"?'<button class="workResolve" data-type="blue" data-rez="'+esc(rezId)+'">Blue Seating Complete</button>':requestView==="suite"?'<button class="workResolve roomComplete" data-type="suite" data-rez="'+esc(rezId)+'">Suite Request Complete</button><button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>':requestView==="ada"||requestView==="king"?'<button class="workResolve roomComplete" data-type="room" data-rez="'+esc(rezId)+'">'+typeLabel+' Upgrade Complete</button><button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>':requestView==="group"?'<button class="groupSeatingResolve" data-rez="'+esc(rezId)+'">Group Seating Complete</button>':'<button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>')+'</div></div>';}).join(""):'<div class="empty">Nothing pending in this queue.</div>';
-    footerHost.textContent=(requestView==='suite'||requestView==='blue'||requestView==='group'||requestView==='seatupgrade')?rows.length+' matching active request'+(rows.length===1?'':'s')+'.':rows.length>5?'Showing 5 of '+rows.length+' matching active requests. Mark one complete and the next automatically appears.':rows.length+' matching active request'+(rows.length===1?'':'s')+'.';
+    cardsHost.innerHTML=visible.length?visible.map((r,index)=>{const rezId=workRowRezId(r),isGroup=requestView==="group",status=latestRequestStatus(rezId,requestView),names=isGroup?r.names:rezGuests(rezId).map(g=>g.guest_name).join(" / "),party=isGroup?r.guestCount:rezGuestCount(rezId),record=rezRecord(rezId),typeLabel=requestView==="ada"?"ADA":requestView==="king"?"King":"Room",copy=requestView==="blue"?[record?.reservation_comments,record?.guest_comments].filter(c=>/\bneeds?\s+blue\s+seat(?:ing|s)?\b/i.test(String(c||""))).join(" · "):isGroup?(r.memberIds.length+" linked reservations"):(requestText(record)||((requestView==="genpop"||requestView==="gold")?"Seating still open":requestView==="suite"?"Suite request":typeLabel+" upgrade request")),need=requestView==="suite"?Math.max(0,party-blueSeatsForRez(rezId)):0,active=String(selectedRez)===String(rezId)?" active":"",statusClass=String(status||"pending").replace(/[^a-z_]/g,"");return '<div class="workCard'+active+'" data-work-rez="'+esc(rezId)+'"><div class="workCardTop"><div class="workCardRez">'+(index===0?'WORK NOW · ':'')+'#'+esc(rezId)+'</div><span class="workCardStatus '+esc(statusClass)+'">'+esc(String(status||"pending").replace(/_/g," "))+'</span></div><div class="workCardNames">'+esc(names||"No guest name")+'</div><div class="workCardMeta">'+party+' guest'+(party===1?'':'s')+(isGroup?' · '+r.memberIds.map(id=>'#'+id).join(', '):' · reserved '+esc(formatRequestDate(r)))+'</div><div class="workCardRequest">'+esc(copy)+'</div>'+(requestView==="suite"?'<div class="workCardBlue">Needs '+need+' blue seat'+(need===1?'':'s')+'</div>':'')+'<div class="workCardActions">'+((requestView==="genpop"||requestView==="gold"||requestView==="blue")?"":'<label class="workStatusField"><span>Request status</span><select class="workStatusSelect" data-type="'+esc(requestView)+'" data-rez="'+esc(rezId)+'">'+workStatusOptions(requestView,status)+'</select></label>')+'<button class="workOpen" data-open-rez="'+esc(rezId)+'">Open Reservation</button>'+(requestView==="seatupgrade"?'<button class="workResolve" data-type="seatupgrade" data-rez="'+esc(rezId)+'">Seat Upgrade Complete</button>':requestView==="blue"?'<button class="workResolve" data-type="blue" data-rez="'+esc(rezId)+'">Blue Seating Complete</button>':requestView==="suite"?'<button class="workResolve roomComplete" data-type="suite" data-rez="'+esc(rezId)+'">Suite Request Complete</button><button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>':requestView==="ada"||requestView==="king"?'<button class="workResolve roomComplete" data-type="room" data-rez="'+esc(rezId)+'">'+typeLabel+' Upgrade Complete</button><button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>':requestView==="group"?'<button class="groupSeatingResolve" data-rez="'+esc(rezId)+'">Group Seating Complete</button>':'<button class="seatingResolve" data-rez="'+esc(rezId)+'">Seating Complete</button>')+'</div></div>';}).join(""):'<div class="empty">Nothing pending in this queue.</div>';
+    footerHost.textContent=(requestView==='gold'||requestView==='suite'||requestView==='blue'||requestView==='group'||requestView==='seatupgrade')?rows.length+' matching active request'+(rows.length===1?'':'s')+'.':rows.length>5?'Showing 5 of '+rows.length+' matching active requests. Mark one complete and the next automatically appears.':rows.length+' matching active request'+(rows.length===1?'':'s')+'.';
     
     cardsHost.querySelectorAll(".workCard").forEach(card=>card.addEventListener("click",e=>{if(e.target.closest("select,button"))return;selectedRez=card.dataset.workRez;const gs=rezGuests(selectedRez);selectedGuest=gs[0]?.id||null;renderAll();}));
     cardsHost.querySelectorAll(".workOpen").forEach(b=>b.addEventListener("click",e=>{e.stopPropagation();selectedRez=b.dataset.openRez;const gs=rezGuests(selectedRez);selectedGuest=gs[0]?.id||null;renderAll();}));
@@ -4931,7 +4954,7 @@ setInterval(() => {
     ["files","Imports & Data"]
   ];
   const groups={
-    workGroup:"seating",groupsAtGlance:"seating",workBlue:"seating",
+    workGroup:"seating",groupsAtGlance:"seating",workGold:"seating",workBlue:"seating",
     workSeatUpgrade:"seating",undoTopBtn:"seating",
     workSuites:"requests",workAda:"requests",workKing:"requests",
     announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
