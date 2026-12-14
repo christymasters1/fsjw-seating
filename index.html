@@ -2808,10 +2808,12 @@ async function preflightCSV(file) {
           occupancy_number:null,
           night_count:null,
           seat_upgrade_status:"",
-          statuses:new Set()
+          statuses:new Set(),
+          cancellationNotice:false
         });
       }
       const target = byRez.get(rezId);
+      if (/\bthis reservation has been cancel(?:led|ed)\b/i.test(importValue(source, ["RezComments"]))) target.cancellationNotice = true;
       const reservationStatus = importReservationStatus(source);
       if (reservationStatus) target.statuses.add(reservationStatus);
       target.created_on = target.created_on || importValue(source, ["CreatedOn", "Create Date"]);
@@ -2860,7 +2862,7 @@ async function preflightCSV(file) {
         }
 
         if (cleaned.flags.length >= 2) {
-          held.push({rez:rezId, field:sourceField, reason:cleaned.flags.join(", ")});
+          if (!held.some(h => h.rez === rezId && h.field === sourceField && h.reason === cleaned.flags.join(", "))) held.push({rez:rezId, field:sourceField, reason:cleaned.flags.join(", ")});
           target[targetField] = "[comment held for privacy review]";
         } else {
           target[targetField] = cleaned.text;
@@ -2930,7 +2932,10 @@ async function preflightCSV(file) {
         invalidValues.slice(0,8).join(", ") + ". Live seating was not changed."
       );
     }
-    const validatedSeats = importedSeatSnapshot(seatRows);
+    const noticeRezIds = [...byRez.values()].filter(rez => rez.cancellationNotice && ![...rez.statuses].some(isCancelledReservationStatus)).map(rez => String(rez.rez_id));
+    const cancelledRezIds = new Set([...byRez.values()].filter(rez => [...rez.statuses].some(isCancelledReservationStatus) || rez.cancellationNotice).map(rez => String(rez.rez_id)));
+    const activeSeatRows = seatRows.filter(row => !cancelledRezIds.has(String(row.rez_id)));
+    const validatedSeats = importedSeatSnapshot(activeSeatRows);
     if (!validatedSeats.bySeat.size) {
       const expectedSeatHelp = activeEvent()?.chartType === "tables"
         ? "RBNYE rows must identify both table and chair, for example 29.03 (table 29, chair 3), T004-01, or Table 4 Seat 1."
@@ -2942,18 +2947,13 @@ async function preflightCSV(file) {
         " currently on the map. This export may be incomplete; no live seating was changed.");
     }
 
-    const cancelledRezIds = new Set(
-      [...byRez.values()]
-        .filter(rez => [...rez.statuses].some(isCancelledReservationStatus))
-        .map(rez => String(rez.rez_id))
-    );
     const activeRezVals = [...byRez.values()].filter(rez => !cancelledRezIds.has(String(rez.rez_id)));
-    const activeSeatRows = seatRows.filter(row => !cancelledRezIds.has(String(row.rez_id)));
 
     pendingImport = {
       rezVals:activeRezVals,
       seatRows:activeSeatRows,
       cancelledRezIds:[...cancelledRezIds],
+      noticeRezIds,
       held,
       removed,
       discardedSensitiveHeaders
@@ -2986,6 +2986,7 @@ function showPrivacyPreflight() {
     '<div class="privacy-stat"><b>' + removedCount + '</b><br>Private items removed from free text</div>';
 
   $("privacyHeld").innerHTML =
+    (p.noticeRezIds.length ? '<div class="privacy-hold">Confirm current cancellation status in RezMagic before importing: ' + p.noticeRezIds.map(id => '#' + esc(id)).join(', ') + '.</div>' : '') +
     (p.held.length
       ? '<div class="privacy-hold">' + p.held.length + ' higher-risk comment item(s) will NOT be uploaded raw.</div>' +
         '<div class="small" style="margin-top:6px">' +
@@ -3585,7 +3586,11 @@ function bindEvents() {
     setStatus("Import cancelled. Nothing was uploaded.", "ok");
   });
 
-  $("approveImport").addEventListener("click", executeImport);
+  $("approveImport").addEventListener("click", () => {
+    const ids = pendingImport?.noticeRezIds || [];
+    if (ids.length && !confirm("Cancellation notices were found in comments for reservation(s) " + ids.join(", ") + ". Confirm these are currently cancelled in RezMagic. They will be excluded and their seats released. Click Cancel if any were reinstated.")) return;
+    executeImport();
+  });
 
   document.querySelectorAll(".queuefilters button").forEach(button => {
     button.addEventListener("click", () => {
