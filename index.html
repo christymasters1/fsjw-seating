@@ -4920,27 +4920,73 @@ setInterval(() => {
 </script>
 <script>
 "use strict";
-/* Keep the seating-manager header organized by job, even as optional tools load. */
+/* Organize the existing header actions by the job staff are doing. */
 (function(){
-  function arrangeHeaderActions(){
-    const actions=document.querySelector(".actions");if(!actions)return;
-    actions.querySelectorAll(".headerActionBreak").forEach(node=>node.remove());
-    const loadBreak=document.createElement("span");loadBreak.className="headerActionBreak loadBreak";
-    const workBreak=document.createElement("span");workBreak.className="headerActionBreak workBreak";
-    const refresh=document.getElementById("refresh"),changes=document.getElementById("changes");
-    if(refresh)refresh.insertAdjacentElement("afterend",loadBreak);
-    if(changes)changes.insertAdjacentElement("afterend",workBreak);
+  const actions=document.querySelector(".actions");
+  if(!actions)return;
+  const categories=[
+    ["seating","Seating"],
+    ["requests","Guest Requests"],
+    ["reports","Print & Reports"],
+    ["files","Imports & Data"]
+  ];
+  const groups={
+    workGroup:"seating",groupsAtGlance:"seating",workBlue:"seating",
+    workSeatUpgrade:"seating",undoTopBtn:"seating",
+    workSuites:"requests",workAda:"requests",workKing:"requests",
+    announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
+    changes:"files",refresh:"files",snapshot:"files",import2025Btn:"files"
+  };
+  const nav=document.createElement("nav");
+  nav.className="headerCategories";
+  nav.setAttribute("aria-label","Seating manager tools");
+  categories.forEach(([key,label])=>{
+    const button=document.createElement("button");
+    button.type="button";button.textContent=label;
+    button.dataset.category=key;
+    button.addEventListener("click",()=>selectCategory(key));
+    nav.appendChild(button);
+  });
+  actions.prepend(nav);
+  function selectCategory(key){
+    actions.dataset.activeCategory=key;
+    nav.querySelectorAll("button").forEach(button=>{
+      button.setAttribute("aria-pressed",String(button.dataset.category===key));
+    });
   }
-  const css=document.createElement("style");css.textContent=`
-    .header{align-items:flex-start;gap:22px}.brand{flex:0 0 255px}.actions{flex:1;display:flex;align-items:center;align-content:flex-start;gap:10px 10px;padding:14px 0 2px}.headerActionBreak{flex-basis:100%;height:0;pointer-events:none}.loadBreak{order:15}.workBreak{order:25}
-    .actions>label:has(#csvfile){order:10}.actions>label:has(#availabilityCsvFile){order:11}.actions>#refresh{order:12}.actions>.workModeBtn{order:20}.actions>#changes{order:21}.actions>#undoTopBtn{order:30}.actions>#snapshot{order:31}.actions>#import2025Btn{order:32}.actions>#signout{order:33}
-    .actions>#changes,.actions>.workModeBtn{border-color:#ccd8f3;background:#f7f9ff}.actions>#undoTopBtn,.actions>#snapshot,.actions>#import2025Btn{background:#fff}.actions>#signout{margin-left:8px}
-    @media(max-width:900px){.header{gap:10px}.brand{flex-basis:auto}.actions{padding-top:4px}.headerActionBreak{display:none}.actions>#signout{margin-left:0}}
-  `;document.head.appendChild(css);
-  arrangeHeaderActions();
-  // Optional header tools load asynchronously, so arrange once more after they arrive.
-  window.setTimeout(arrangeHeaderActions,250);window.setTimeout(arrangeHeaderActions,1200);
+  function classifyActions(){
+    Array.from(actions.children).forEach(node=>{
+      let group=groups[node.id];
+      if(node.matches("label") && node.querySelector("#csvfile, #availabilityCsvFile")) group="files";
+      if(group && node.dataset.actionGroup!==group) node.dataset.actionGroup=group;
+    });
+  }
+  const style=document.createElement("style");
+  style.textContent=`
+    .header{align-items:flex-start;gap:24px;padding:12px 8px 14px}
+    .brand{flex:0 0 255px}
+    .actions{flex:1;min-width:0;display:flex;align-items:center;align-content:flex-start;gap:8px;padding:0}
+    .headerCategories{flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:3px;order:-10}
+    .actions .headerCategories button{border:0;background:transparent;color:#52617b;padding:9px 12px;border-radius:7px;font-size:13px}
+    .actions .headerCategories button[aria-pressed="true"]{background:#e9efff;color:var(--navy)}
+    .actions .headerCategories button:focus-visible{outline:3px solid #85a2e6;outline-offset:2px}
+    .actions[data-active-category="seating"]>[data-action-group]:not([data-action-group="seating"]),
+    .actions[data-active-category="requests"]>[data-action-group]:not([data-action-group="requests"]),
+    .actions[data-active-category="reports"]>[data-action-group]:not([data-action-group="reports"]),
+    .actions[data-active-category="files"]>[data-action-group]:not([data-action-group="files"]){display:none!important}
+    .actions>[data-action-group]{order:10}
+    .actions>#eventPicker,.actions>#signout{order:20}
+    .actions>#eventPicker{margin-left:auto}
+    .actions>.workModeBtn,.actions>#changes{border-color:#ccd8f3;background:#f7f9ff}
+    @media(max-width:900px){.header{gap:12px}.brand{flex-basis:auto}.actions{padding:0}.actions>#eventPicker{margin-left:0}}
+    @media(max-width:760px){.header{flex-direction:column}.actions{width:100%}.headerCategories{gap:3px}.actions .headerCategories button{padding:8px}}
+  `;
+  document.head.appendChild(style);
+  classifyActions();
+  selectCategory("seating");
+  new MutationObserver(classifyActions).observe(actions,{childList:true});
 })();
+
 </script>
 
 <script>
