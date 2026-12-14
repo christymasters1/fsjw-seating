@@ -5028,8 +5028,8 @@ setInterval(() => {
       groupsUrl.searchParams.set("view","groups");
       window.open(groupsUrl.toString(),"_blank","noopener");
     });
-    const changes=document.getElementById("changes");
-    if(changes) changes.insertAdjacentElement("beforebegin",button);
+    const groupSeating=document.getElementById("workGroup");
+    if(groupSeating) groupSeating.insertAdjacentElement("afterend",button);
     else actions.appendChild(button);
   }
 
