@@ -1672,7 +1672,7 @@ function openHotelCommentComparison() {
       const result = await api('snapshots?select=snapshot_data&snapshot_name=eq.'+encodeURIComponent('Hotel comment report 2026-12-14')+'&order=created_at.desc&limit=1');
       const data = result?.[0]?.snapshot_data;
       if (!data || data.kind !== 'hotel_comment_report_v1' || !Array.isArray(data.rows) || !data.xlsx_base64) throw new Error('The saved hotel report could not be found.');
-      const headers=['Reservation #','Guest names','Specific changes since 11/30','Current reservation comments','Current passenger comments'];
+      const headers=['Reservation #','Guest names','Specific changes since 11/30','Current reservation comments','Original Guest Comments'];
       el('results').innerHTML='<table><thead><tr>'+headers.map((v,i)=>'<th class="'+['rez','names','changes','comments','comments'][i]+'">'+esc(v)+'</th>').join('')+'</tr></thead><tbody>'+data.rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
       el('status').textContent=data.rows.length+' reservations with comment changes or new comments.';
       el('download').disabled=false;
