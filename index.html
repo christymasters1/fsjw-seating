@@ -1125,6 +1125,18 @@ function seatingCompanionContexts(value) {
   return contexts;
 }
 
+// Reservation numbers in an explicit seating request identify the intended
+// current-event reservation even when the name in the note is misspelled.
+function seatingReferencedRezIds(value) {
+  const ids = new Set();
+  seatingCommentLines(value).flatMap(line=>line.split(/[;.!?]+/)).forEach(line=>{
+    if (!seatingCompanionContexts(line).length) return;
+    const pattern=/(?:#\s*(\d{5,})\b|\b(?:rez|reservation)(?:\s+(?:number|no))?\s*[:#]?\s*(\d{5,})\b)/gi;
+    for (const match of line.matchAll(pattern)) ids.add(match[1] || match[2]);
+  });
+  return [...ids];
+}
+
 // A person's first name can also be somebody else's surname. Remove complete
 // known names and shared-surname couples from surname-only matching, even when
 // the person named in an old note has no current reservation. Full-name
@@ -1185,6 +1197,10 @@ function rebuildCommentLinks() {
     const sourceRez = String(record.rez_id);
     const text = normalizedPersonName([record.reservation_comments, record.guest_comments, ...requestList(record)].join(" "));
     if (!text || !/\b(with|sit|seat|seating|together|near|beside|next to|group|table)\b/.test(text)) return;
+    if (activeEvent()?.id === "rbnye26") {
+      [record.reservation_comments,record.guest_comments].flatMap(seatingReferencedRezIds)
+        .filter(id=>reservations.some(r=>String(r.rez_id)===id)).forEach(id=>add(sourceRez,id));
+    }
     const contexts=activeEvent()?.id === "rbnye26" ? [record.reservation_comments,record.guest_comments].flatMap(seatingCompanionContexts) : [text];
     const fullNameContexts=activeEvent()?.id === "rbnye26" ? seatingExpandedNameContexts(contexts,knownPeople) : contexts;
     const surnameContexts=activeEvent()?.id === "rbnye26" ? seatingSurnameContexts(contexts,knownPeople) : contexts;
@@ -1273,6 +1289,11 @@ function rebuildSeatingGroupEdges() {
     lines.forEach(line=>{
       const contexts=seatingCompanionContexts(line);
       if (!contexts.length) return;
+      if (year===2026) {
+        seatingReferencedRezIds(line).forEach(target=>{
+          add(source,target,"Reservation #"+source+": "+line.trim(),false,seatingGroupEdges,"reservation-number",{sourceRez:source,namedRez:target,year,comment:line.trim()});
+        });
+      }
       const nameContexts=seatingExpandedNameContexts(contexts,knownPeople);
       const containsInContext=name=>nameContexts.some(text=>contains(text,name));
       const surnameContexts=seatingSurnameContexts(contexts,knownPeople);
