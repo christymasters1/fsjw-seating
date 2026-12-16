@@ -534,6 +534,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
       </div>
       <div class="card">
         <div class="kicker">Seating Summary</div>
+        <div id="groupSeatingTotals" class="small" style="margin:8px 0"></div>
         <div class="metrics">
           <div class="metric"><b id="blueCount" style="color:var(--navy)">0</b><span id="blueMetricLabel">Blue occupied</span></div>
           <div class="metric"><b id="goldCount" style="color:#9b841c">0</b><span id="goldMetricLabel">Gold occupied</span></div>
@@ -2073,6 +2074,9 @@ function renderRequestWorkbench() {
 }
 
 function renderSummary() {
+  const totals=typeof window.groupSeatingStats==="function" ? window.groupSeatingStats() : null;
+  const groupTotals=document.getElementById("groupSeatingTotals");
+  if(groupTotals && totals) groupTotals.textContent=totals.requests+" group seating requests · "+totals.seated+" group cards fully seated";
   const selectedGuests = selectedRez ? rezGuests(selectedRez) : [];
   const selectedSeats = selectedRez ? rezSeats(selectedRez) : [];
   const connections = selectedRez ? seatingGroupConnections(selectedRez) : [];
@@ -5279,6 +5283,12 @@ setInterval(() => {
       };
     });
   }
+  window.groupSeatingStats=function(){
+    const entries=(groups||[]).map(group=>({group,roster:groupRoster(group)})).filter(x=>x.roster).concat(possibleRbnyeGroups());
+    const requests=reservations.filter(r=>requestList(r).some(x=>/Group Seating Request/i.test(String(x)))).length;
+    const seated=entries.filter(({roster})=>roster.people.length>0 && roster.unseated===0).length;
+    return {requests,seated};
+  };
   function showGroups(){
     const previousPage=document.getElementById("groupsAtGlancePage");
     const previousScroll=window.scrollY;
@@ -5294,12 +5304,13 @@ setInterval(() => {
         const rezOrder=a.roster.firstRezId.localeCompare(b.roster.firstRezId,undefined,{numeric:true});
         return rezOrder || String(a.group.group_name||"").localeCompare(String(b.group.group_name||""));
       });
+    const totals=window.groupSeatingStats();
     const page=document.createElement("section");
     page.id="groupsAtGlancePage";
     page.className="groupsGlancePage";
     const cards=named.map(({group,roster})=>groupCard(group,roster));
     const body=cards.length ? cards.join("") : '<div class="groupsGlanceEmpty">No active saved groups or possible comment connections found.</div>';
-    page.innerHTML='<header class="groupsGlancePageHead"><div><div class="kicker">Seating workspace</div><h2 id="groupsGlanceTitle">Groups at a Glance</h2><p>Saved groups and possible comment connections, with guests, reservation dates, seats, and 2026 / 2025 comments. Review possible connections before seating.</p></div><div><button class="groupsGlanceExport" type="button">Download Excel</button> <button class="groupsGlanceBack" type="button">'+(isGroupsWindow?"Close Groups":"← Back to Seating Manager")+'</button></div></header><div class="groupsGlanceList">'+body+'</div>';
+    page.innerHTML='<header class="groupsGlancePageHead"><div><div class="kicker">Seating workspace</div><h2 id="groupsGlanceTitle">Groups at a Glance</h2><p>Saved groups and possible comment connections, with guests, reservation dates, seats, and 2026 / 2025 comments. Review possible connections before seating.</p><p><b>'+totals.requests+'</b> group seating requests · <b>'+totals.seated+'</b> group cards fully seated. A fully seated card means all guests have seats; possible connections may overlap and should be reviewed.</p></div><div><button class="groupsGlanceExport" type="button">Download Excel</button> <button class="groupsGlanceBack" type="button">'+(isGroupsWindow?"Close Groups":"← Back to Seating Manager")+'</button></div></header><div class="groupsGlanceList">'+body+'</div>';
     document.querySelector("#app .app")?.appendChild(page);
     document.body.classList.add("groupsGlancePageOpen");
     page.querySelector(".groupsGlanceExport").onclick=()=>{
