@@ -1137,6 +1137,21 @@ function seatingReferencedRezIds(value) {
   return [...ids];
 }
 
+// When a seating comment names someone as well as a reservation number,
+// require that the name identifies a guest on that reservation. This prevents
+// a mistyped reservation number from linking an unrelated party.
+function seatingReferenceMatchesGuests(comment, targetRez) {
+  const contexts=seatingCompanionContexts(comment);
+  if (!contexts.length) return false;
+  const targetNames=guests.filter(g=>String(g.rez_id)===String(targetRez)).map(g=>normalizedPersonName(g.guest_name)).filter(Boolean);
+  const words=contexts.join(" ").split(/\s+/).filter(w=>/^[a-z]+$/.test(w) && !["the","group","family","rez","reservation","number","no","link","linked","with","and","together","please","us","our"].includes(w));
+  if (!words.length) return true;
+  return targetNames.some(name=>{
+    const parts=name.split(" ").filter(Boolean), surname=parts.at(-1)||"";
+    return surname.length>=4 && contexts.some(context=>(" "+context+" ").includes(" "+surname+" "));
+  });
+}
+
 // A person's first name can also be somebody else's surname. Remove complete
 // known names and shared-surname couples from surname-only matching, even when
 // the person named in an old note has no current reservation. Full-name
@@ -1199,7 +1214,7 @@ function rebuildCommentLinks() {
     if (!text || !/\b(with|sit|seat|seating|together|near|beside|next to|group|table)\b/.test(text)) return;
     if (activeEvent()?.id === "rbnye26") {
       [record.reservation_comments,record.guest_comments].flatMap(seatingReferencedRezIds)
-        .filter(id=>reservations.some(r=>String(r.rez_id)===id)).forEach(id=>add(sourceRez,id));
+        .filter(id=>reservations.some(r=>String(r.rez_id)===id) && [record.reservation_comments,record.guest_comments].some(comment=>seatingReferencedRezIds(comment).includes(id) && seatingReferenceMatchesGuests(comment,id))).forEach(id=>add(sourceRez,id));
     }
     const contexts=activeEvent()?.id === "rbnye26" ? [record.reservation_comments,record.guest_comments].flatMap(seatingCompanionContexts) : [text];
     const fullNameContexts=activeEvent()?.id === "rbnye26" ? seatingExpandedNameContexts(contexts,knownPeople) : contexts;
@@ -1290,7 +1305,7 @@ function rebuildSeatingGroupEdges() {
       const contexts=seatingCompanionContexts(line);
       if (!contexts.length) return;
       if (year===2026) {
-        seatingReferencedRezIds(line).forEach(target=>{
+        seatingReferencedRezIds(line).filter(target=>seatingReferenceMatchesGuests(line,target)).forEach(target=>{
           add(source,target,"Reservation #"+source+": "+line.trim(),false,seatingGroupEdges,"reservation-number",{sourceRez:source,namedRez:target,year,comment:line.trim()});
         });
       }
