@@ -4988,7 +4988,7 @@ setInterval(() => {
     ["files","Imports & Data"]
   ];
   const groups={
-    workGroup:"seating",workSingles:"seating",groupsAtGlance:"seating",workGold:"seating",workBlue:"seating",
+    workGroup:"seating",groupCleanup:"seating",workSingles:"seating",groupsAtGlance:"seating",workGold:"seating",workBlue:"seating",
     workSeatUpgrade:"seating",undoTopBtn:"seating",
     workSuites:"requests",workAda:"requests",workKing:"requests",
     announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
@@ -5354,6 +5354,77 @@ setInterval(() => {
 })();
 </script>
 
+<script>
+/* Review group requests before seating; this view never changes reservation data. */
+(function(){
+  const actions=document.querySelector(".actions");
+  if(!actions)return;
+  const button=document.createElement("button");
+  button.id="groupCleanup";button.type="button";button.textContent="Group Seating Cleanup";
+  (document.getElementById("groupsAtGlance")||document.getElementById("workGroup")||actions.lastElementChild).insertAdjacentElement("afterend",button);
+  function esc(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+  function flaggedRows(){
+    const activeIds=new Set(reservations.map(r=>String(r.rez_id)));
+    return reservations.map(record=>{
+      const id=String(record.rez_id);
+      const comments=[record.reservation_comments,record.guest_comments].filter(Boolean);
+      const commentText=comments.join("\n");
+      const contexts=comments.flatMap(seatingCompanionContexts);
+      const explicit=requestList(record).some(x=>/group\s+seating\s+request/i.test(String(x)));
+      const requested=explicit||contexts.length>0||/\bgroup\s+(?:seating|request)\b/i.test(commentText);
+      if(!requested)return null;
+      const linked=[...new Set(seatingDisplayLinkedIds(id).map(String))].filter(x=>activeIds.has(x)&&x!==id);
+      const refs=[...new Set(comments.flatMap(seatingReferencedRezIds))].filter(x=>x!==id);
+      const missingRefs=refs.filter(x=>!activeIds.has(x));
+      const unlinkedRefs=refs.filter(x=>activeIds.has(x)&&!linked.includes(x));
+      const ambiguous=(seatingGroupAmbiguous.get(id)||[]);
+      const reasons=[];
+      if(!linked.length) reasons.push("No linked reservation found");
+      if(!contexts.length && !linked.length) reasons.push("No companion identified in the seating comments");
+      if(missingRefs.length) reasons.push("Reservation number not found in this event: "+missingRefs.map(x=>"#"+x).join(", "));
+      if(unlinkedRefs.length) reasons.push("Referenced reservation is not linked: "+unlinkedRefs.map(x=>"#"+x).join(", "));
+      if(linked.length && contexts.some(context=>{const parts=context.split(/\s+and\s+/);if(parts.length<2)return false;const tokens=linked.flatMap(rez=>rezGuests(rez).flatMap(g=>normalizedPersonName(g.guest_name).split(" ")));return parts.some(part=>{const words=part.split(/\s+/).filter(w=>/^[a-z]{3,}$/.test(w)&&!["the","family","group","link","reservation","rez","with","near","together"].includes(w));return words.length&&!words.some(w=>tokens.includes(w));});})) reasons.push("Check whether every name in the comments is linked");
+      if(ambiguous.length) reasons.push("Possible name match needs review: "+[...new Set(ambiguous.map(x=>x.name))].join(", "));
+      if(!reasons.length)return null;
+      return {record,id,comments:commentText,linked,reasons};
+    }).filter(Boolean).sort((a,b)=>a.id.localeCompare(b.id,undefined,{numeric:true}));
+  }
+  function close(){document.getElementById("groupCleanupModal")?.remove();button.focus();}
+  function show(){
+    const rows=flaggedRows();
+    document.getElementById("groupCleanupModal")?.remove();
+    const modal=document.createElement("div");modal.id="groupCleanupModal";modal.className="groupCleanupModal";
+    modal.innerHTML='<section class="groupCleanupBox" role="dialog" aria-modal="true" aria-labelledby="groupCleanupTitle">'+
+      '<header><div><div class="kicker">Before you seat</div><h2 id="groupCleanupTitle">Group Seating Cleanup</h2></div><button class="groupCleanupClose" aria-label="Close">×</button></header>'+
+      '<p>Review group seating requests with no linked reservation, missing reservation numbers, or possible name matches. Results use the current event’s imported data. A flag means the request needs a person to check it.</p>'+
+      '<div class="groupCleanupCount">'+rows.length+' reservation'+(rows.length===1?'':'s')+' to review</div>'+
+      '<div class="groupCleanupList">'+(rows.length?rows.map(row=>'<article class="groupCleanupRow"><div class="groupCleanupTop"><div><b>Rez #'+esc(row.id)+'</b> · '+esc(rezGuests(row.id).map(g=>g.guest_name).join(" / ")||"Guest name not available")+'</div><button data-cleanup-open="'+esc(row.id)+'">Open reservation</button></div><div class="groupCleanupReasons">'+row.reasons.map(esc).join(" · ")+'</div><div><b>Current comments:</b> '+(row.comments?esc(row.comments):'No comments available')+'</div><div><b>Currently linked:</b> '+(row.linked.length?row.linked.map(x=>"#"+esc(x)).join(", "):"None")+'</div></article>').join(""):'<div class="groupCleanupEmpty">No requests were flagged by this check.</div>')+'</div></section>';
+    document.body.appendChild(modal);
+    modal.querySelector(".groupCleanupClose").onclick=close;
+    modal.onclick=event=>{
+      if(event.target===modal){close();return;}
+      const open=event.target.closest("[data-cleanup-open]");
+      if(!open)return;
+      const id=open.dataset.cleanupOpen;close();openSearchedReservation(id);
+      document.getElementById("workspace")?.scrollIntoView({behavior:"smooth",block:"start"});
+    };
+    modal.onkeydown=event=>{if(event.key==="Escape")close();};
+    modal.querySelector(".groupCleanupClose").focus();
+  }
+  button.addEventListener("click",show);
+  const style=document.createElement("style");style.textContent=`
+    .groupCleanupModal{position:fixed;inset:0;z-index:10001;background:rgba(18,35,67,.55);display:grid;place-items:center;padding:18px}
+    .groupCleanupBox{width:min(1050px,100%);max-height:calc(100vh - 36px);overflow:auto;background:#fff;border-radius:12px;padding:22px;box-shadow:0 24px 70px rgba(0,0,0,.25);font-size:15px}
+    .groupCleanupBox header,.groupCleanupTop{display:flex;justify-content:space-between;gap:14px;align-items:center}
+    .groupCleanupBox h2{margin:3px 0;color:var(--navy);font-size:25px}.groupCleanupBox p{line-height:1.5;color:#4f5863}
+    .groupCleanupClose{border:0;background:transparent;font-size:30px;color:var(--navy);padding:2px 8px}
+    .groupCleanupCount{background:#fff3d8;padding:11px;border-radius:8px;font-weight:700;color:#725000}
+    .groupCleanupList{display:grid;gap:10px;margin-top:12px}.groupCleanupRow{border:1px solid #dce3ee;border-radius:8px;padding:13px;line-height:1.5;overflow-wrap:anywhere}
+    .groupCleanupRow:nth-child(even){background:#f5f7fc}.groupCleanupRow>div+div{margin-top:6px;white-space:pre-wrap}.groupCleanupReasons{color:#985000;font-weight:700}.groupCleanupEmpty{padding:16px;background:#e9f7ef;border-radius:8px}
+    @media(max-width:650px){.groupCleanupTop{align-items:flex-start;flex-direction:column}.groupCleanupBox{padding:14px}}
+  `;document.head.appendChild(style);
+})();
+</script>
 </body>
 </html>
 
