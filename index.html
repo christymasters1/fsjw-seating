@@ -5254,6 +5254,22 @@ setInterval(() => {
     foodReport:"reports",hotelTables:"reports",reservationNames:"reports",announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
     changes:"files",refresh:"files",snapshot:"files",import2025Btn:"files"
   };
+  // Keep related print tools together while retaining the original buttons and handlers.
+  [
+    ["Guest Operations", ["envelopePrinter", "announcementReport", "dinnerCards"]],
+    ["Hotel Operations", ["foodReport", "hotelTables", "reservationNames", "hotelCommentChanges"]]
+  ].forEach(([title, ids])=>{
+    const section=document.createElement("section");
+    section.className="reportGroup";
+    section.dataset.actionGroup="reports";
+    const heading=document.createElement("h2");
+    heading.textContent=title;
+    const buttons=document.createElement("div");
+    buttons.className="reportGroupButtons";
+    ids.forEach(id=>{const button=document.getElementById(id);if(button)buttons.appendChild(button);});
+    section.append(heading,buttons);
+    actions.appendChild(section);
+  });
   const nav=document.createElement("nav");
   nav.className="headerCategories";
   nav.setAttribute("aria-label","Seating manager tools");
@@ -5292,6 +5308,10 @@ setInterval(() => {
     .actions[data-active-category="reports"]>[data-action-group]:not([data-action-group="reports"]),
     .actions[data-active-category="files"]>[data-action-group]:not([data-action-group="files"]){display:none!important}
     .actions>[data-action-group]{order:10}
+    .actions>.reportGroup{flex:0 0 100%;min-width:0;padding:4px 0}
+    .reportGroup h2{margin:0 0 8px;color:#52617b;font-size:13px;font-weight:700}
+    .reportGroupButtons{display:flex;flex-wrap:wrap;gap:8px}
+
     .actions>#eventPicker,.actions>#signout{order:20}
     .actions>#eventPicker{margin-left:auto}
     .actions>.workModeBtn,.actions>#changes{border-color:#ccd8f3;background:#f7f9ff}
