@@ -5272,6 +5272,11 @@ setInterval(() => {
     section.append(heading,buttons);
     actions.appendChild(section);
   });
+  const seatingBreak=document.createElement("div");
+  seatingBreak.className="seatingRowBreak";
+  seatingBreak.dataset.actionGroup="seating";
+  seatingBreak.setAttribute("aria-hidden","true");
+  actions.appendChild(seatingBreak);
   const nav=document.createElement("nav");
   nav.className="headerCategories";
   nav.setAttribute("aria-label","Seating manager tools");
@@ -5310,6 +5315,14 @@ setInterval(() => {
     .actions[data-active-category="reports"]>[data-action-group]:not([data-action-group="reports"]),
     .actions[data-active-category="files"]>[data-action-group]:not([data-action-group="files"]){display:none!important}
     .actions>[data-action-group]{order:10}
+    .actions>.seatingRowBreak{flex-basis:100%;height:0;order:11}
+    .actions>#workGroup,.actions>#groupsAtGlance,.actions>#groupCleanup{order:12}
+    .actions>#undoTopBtn{order:1}
+    .actions>#workGold{order:2}
+    .actions>#workBlue{order:3}
+    .actions>#workSeatUpgrade{order:4}
+    .actions>#workSingles{order:5}
+
     .actions>.reportGroup{flex:0 0 100%;min-width:0;padding:4px 0}
     .reportGroup h2{margin:0 0 8px;color:#52617b;font-size:13px;font-weight:700}
     .reportGroupButtons{display:flex;flex-wrap:wrap;gap:8px}
