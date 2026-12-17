@@ -479,6 +479,9 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <label class="fileAction primary">Import RezMagic File<input id="csvfile" type="file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
         <button id="eventPicker" type="button" title="Return to the annual event landing page" aria-label="Return to the annual event landing page">Back to All Events</button>
         <button id="refresh">Refresh Shared Data</button>
+        <button id="foodReport" type="button">Food &amp; Allergy Report</button>
+        <button id="hotelTables" type="button">Hotel Tables · Excel</button>
+        <button id="reservationNames" type="button">Reservation Names · PDF</button>
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
         <button id="hotelCommentChanges" type="button">Hotel Comment Changes</button>
         <button id="dinnerCards" type="button">Dinner Place Cards</button>
@@ -1832,6 +1835,42 @@ async function openEnvelopePrinter(){
 $('envelopePrinter').addEventListener('click',openEnvelopePrinter);
 
 
+
+// Read the active event's current data for each report. Never write seating data.
+function reportSeatRows(){
+  return guests.map(g=>{
+    const seats=assignments.filter(a=>String(a.guest_id)===String(g.id)&&String(a.rez_id)===String(g.rez_id));
+    const match=seats.length===1?String(seats[0].seat_id||'').match(/^T(\d{3})-(\d{2})$/):null;
+    return {name:String(g.guest_name||''),rez:String(g.rez_id||''),table:match?Number(match[1]):null,seat:match?Number(match[2]):null,issue:seats.length>1?'Multiple seats — review':!match?'No table seat assigned':''};
+  }).sort((a,b)=>(a.table??9999)-(b.table??9999)||(a.seat??9999)-(b.seat??9999)||a.name.localeCompare(b.name));
+}
+function reportTable(n){return n===null?'Unassigned':n===0?'00':String(n);}
+async function refreshForReport(){
+  if(!activeEvent())throw Error('Choose an event first.');
+  const id=activeEvent().id, before=lastLoad; await loadAll({quiet:true});
+  if(activeEvent()?.id!==id||lastLoad===before)throw Error('Could not refresh this event. Please refresh and try again.');
+}
+function printReportPage(title,content,w){
+  w=w||window.open('','_blank'); if(!w){setStatus('Allow pop-ups to open this report.','warn');return;}
+  w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+esc(title)+'</title><style>@page{size:letter;margin:.45in}body{font:14px/1.4 Arial,sans-serif;color:#172936;margin:24px}h1{font-size:24px;margin-bottom:3px}p{margin:7px 0}table{border-collapse:collapse;width:100%;margin-top:14px}th,td{border-bottom:1px solid #bbb;text-align:left;vertical-align:top;padding:7px;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#e7edf0}tr{break-inside:avoid}thead{display:table-header-group}button{background:#087c70;color:white;border:0;border-radius:5px;padding:10px 15px;cursor:pointer}.notice{background:#fff4d5;padding:10px}@media print{body{margin:0;font-size:10pt}.controls{display:none}th{background:#eee!important;print-color-adjust:exact}}</style></head><body><div class="controls"><button onclick="window.print()">Print / Save as PDF</button><p>Choose a printer or Save as PDF. Paper size: US Letter.</p></div><h1>'+esc(title)+'</h1><p>'+esc(activeEvent()?.name||'Selected event')+' · '+esc(new Date().toLocaleString())+'</p>'+content+'</body></html>');w.document.close();
+}
+$('hotelTables').addEventListener('click',async()=>{try{
+  await refreshForReport(); if(!window.XLSX)throw Error('Excel export did not load. Check your connection and try again.');
+  const rows=reportSeatRows(), data=rows.map(x=>({'Table':reportTable(x.table),'Seat':x.seat??'','Guest':x.name,'Reservation #':x.rez,'Review':x.issue}));
+  const sheet=XLSX.utils.json_to_sheet(data,{header:['Table','Seat','Guest','Reservation #','Review']});sheet['!cols']=[{wch:14},{wch:9},{wch:30},{wch:18},{wch:28}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:data.length,c:4}})};
+  const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,sheet,'Tables');XLSX.writeFile(book,'Hotel-Table-Report.xlsx');
+}catch(e){setStatus(e.message,'warn');}});
+$('reservationNames').addEventListener('click',async()=>{const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open this report.','warn');return;}w.document.write('<p>Refreshing seating data…</p>');try{
+  await refreshForReport();const rows=reportSeatRows(), groups=new Map();rows.forEach(x=>{if(!groups.has(x.rez))groups.set(x.rez,[]);groups.get(x.rez).push(x);});
+  const body=[...groups].map(([rez,people])=>'<tr><td>'+esc(rez)+'</td><td>'+people.map(x=>esc(x.name)).join('<br>')+'</td><td>'+people.map(x=>esc(x.table===null?x.issue:'Table '+reportTable(x.table)+' · Seat '+x.seat)).join('<br>')+'</td></tr>').join('');
+  w.document.open();printReportPage('Reservation Names','<p>Reservations are ordered by their first assigned table and seat. Unassigned guests appear at the end; a reservation may span tables.</p><table><thead><tr><th>Reservation #</th><th>Guest names</th><th>Table / seat</th></tr></thead><tbody>'+body+'</tbody></table>',w);
+}catch(e){w.document.body.textContent=e.message;}});
+$('foodReport').addEventListener('click',async()=>{const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open this report.','warn');return;}w.document.write('<p>Refreshing comments…</p>');try{
+  await refreshForReport();const pattern=/\b(?:allerg\w*|anaphyla\w*|intoleran\w*|celiac|coeliac|vegan|vegetarian|gluten|dairy|lactose|food|diet(?:ary)?|meal|eat|eating|nut(?:s)?|peanut\w*|shellfish|fish|seafood|shrimp|prawn|lobster|crab|oyster|egg\w*|milk|cheese|wheat|soy|sesame|melon|fruit|avocado|banana|kiwi|strawberr\w*|pineapple|mango|coconut|chicken|beef|pork|salmon|sugar|salt|garlic|onion|mushroom|tomato|pepper|corn|rice|bread|butter|sauce|dessert|buffet|dinner|lunch|breakfast|kosher|halal)\b/i;
+  const found=[];reservations.forEach(r=>{const seen=new Set();[['Reservation comment',r.reservation_comments],['Guest comment',r.guest_comments]].forEach(([source,value])=>{const c=String(value||'').trim(),k=c.toLowerCase();if(!c||seen.has(k)||!pattern.test(c))return;seen.add(k);const rez=String(r.rez_id),names=rezGuests(rez).map(g=>g.guest_name).filter(Boolean).join(' / '),seats=rezSeats(rez).map(a=>a.seat_id).filter(Boolean).join(', ');found.push({rez,names,seats,source,c});});});
+  const body=found.map(x=>'<tr><td>'+esc(x.names||'Name unavailable')+'<br>#'+esc(x.rez)+'</td><td>'+esc(x.seats||'Unassigned')+'</td><td>'+esc(x.source)+'<br>'+esc(x.c)+'</td></tr>').join('');
+  w.document.open();printReportPage('Food & Allergy Comments','<p class="notice">Review each full comment and confirm the affected guest and dietary need with the reservation. This keyword search can miss unusual food names or wording; it does not establish an allergy. Comments held for privacy review are not searchable.</p><p>'+found.length+' matching comments</p><table><thead><tr><th>Guests / reservation</th><th>Seat</th><th>Original comment</th></tr></thead><tbody>'+body+'</tbody></table>',w);
+}catch(e){w.document.body.textContent=e.message;}});
 
 // Review the original comments before announcing: keyword matches can include
 // old dates, negations, or unrelated details and are not confirmation of consent.
@@ -5212,7 +5251,7 @@ setInterval(() => {
     workGroup:"seating",groupCleanup:"seating",workSingles:"seating",groupsAtGlance:"seating",workGold:"seating",workBlue:"seating",
     workSeatUpgrade:"seating",undoTopBtn:"seating",
     workSuites:"requests",workAda:"requests",workKing:"requests",
-    announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
+    foodReport:"reports",hotelTables:"reports",reservationNames:"reports",announcementReport:"reports",dinnerCards:"reports",hotelCommentChanges:"reports",
     changes:"files",refresh:"files",snapshot:"files",import2025Btn:"files"
   };
   const nav=document.createElement("nav");
