@@ -1759,7 +1759,8 @@ function envelopeWindow(data) {
   }
   function state(x){let old=history.get(x.id);return !old?'Not printed':old.signature===x.signature?'Printed':'Changed since print';}
   function filtered(){const q=$('query').value.trim().toLowerCase();return rows.filter(x=>(x.rez+' '+x.people.map(p=>p.name+' '+p.seat).join(' ')).toLowerCase().includes(q));}
-  function face(x){return '<div class="envelope"><div class="rez">'+esc(x.rez)+'</div><div class="right"><div class="flags">'+esc(x.flags.join(' / '))+'</div>'+x.people.map(p=>'<div class="seat">'+esc(p.seat)+'</div>').join('')+'</div><div class="center">'+x.people.map(p=>'<div class="name">'+esc(p.name)+'</div>').join('')+'</div></div>';}
+  function displayName(name){const n=String(name||'').trim();if(n.includes(','))return n;const parts=n.split(/\s+/);return parts.length>1?parts.pop()+', '+parts.join(' '):n;}
+  function face(x){return '<div class="envelope"><div class="rez">'+esc(x.rez)+'</div><div class="right"><div class="flags">'+esc(x.flags.join(' / '))+'</div>'+x.people.map(p=>'<div class="seat">'+esc(p.seat)+'</div>').join('')+'</div><div class="center">'+x.people.map(p=>'<div class="name">'+esc(displayName(p.name))+'</div>').join('')+'</div></div>';}
   function draw(){
     const all=filtered(),pages=Math.max(1,Math.ceil(all.length/20));page=Math.min(page,pages-1);const shown=all.slice(page*20,page*20+20);
     $('batch').textContent='Batch '+(page+1)+' of '+pages+' · '+shown.length+' reservations';
