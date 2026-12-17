@@ -1732,52 +1732,57 @@ async function openDinnerCards() {
 $('dinnerCards').addEventListener('click', openDinnerCards);
 
 function envelopeWindow(data) {
-  const $ = id => document.getElementById(id);
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const key = (rez,name) => String(rez).trim()+'\u0000'+String(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
-  let selected = new Set(), golfers = null, rows = [], pending = [];
-  const history = new Map();
-  (data.history || []).forEach(r => (r.new_value?.envelopes || []).forEach(x => history.set(String(x.id),x)));
+  const $=id=>document.getElementById(id);
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const key=(rez,name)=>String(rez).trim()+'\u0000'+String(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+  let selected=new Set(), addons=null, rows=[], pending=[], page=0;
+  const history=new Map();
+  function readHistory(){history.clear();(data.history||[]).forEach(r=>(r.new_value?.envelopes||[]).forEach(x=>{if(x.version===2)history.set(String(x.id),x);}));}
   function makeRows(){
-    rows=data.guests.map(g=>{
-      const seats=data.assignments.filter(a=>String(a.guest_id)===String(g.id)&&String(a.rez_id)===String(g.rez_id));
-      const raw=seats.length===1?String(seats[0].seat_id||''):'';
-      const table=raw.match(/^T(\d{3})-(\d{2})$/);
-      const display=table?'Table '+(Number(table[1])===0?'00':Number(table[1]))+' · Seat '+Number(table[2]):raw.match(/^TT\d+$/)?'Table '+Number(raw.slice(2)):raw?'Seat '+raw:'Seat needed';
-      const k=key(g.rez_id,g.guest_name);
-      return {id:String(g.id),name:String(g.guest_name||''),rez:String(g.rez_id||''),display,raw,issue:seats.length>1?'Multiple seats — review':!raw?'Seat needed':'',golf: golfers ? (golfers.has(k)?golfers.get(k):null) : null};
-    }).sort((a,b)=>a.name.localeCompare(b.name)||a.rez.localeCompare(b.rez,undefined,{numeric:true}));
+    const groups=new Map();
+    data.guests.forEach(g=>{
+      const rez=String(g.rez_id), assignments=data.assignments.filter(a=>String(a.guest_id)===String(g.id)&&String(a.rez_id)===rez);
+      const raw=assignments.length===1?String(assignments[0].seat_id||''):'';
+      const m=raw.match(/^T(\d{3})-(\d{2})$/);
+      const seat=m?'Table '+(Number(m[1])===0?'00':Number(m[1]))+'  Seat '+Number(m[2]):/^TT\d+$/.test(raw)?'Table '+Number(raw.slice(2)):raw?'Seat '+raw:'Seat needed';
+      const addon=addons?.get(key(rez,g.guest_name));
+      if(!groups.has(rez))groups.set(rez,[]);
+      groups.get(rez).push({id:String(g.id),name:String(g.guest_name||''),raw,seat,addon: addon ?? null,issue:assignments.length>1?'Multiple seats':!raw?'Seat needed':addon==null?'Guest missing from CSV':''});
+    });
+    rows=[...groups].map(([rez,people])=>{
+      people.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+      const flags=[people.some(x=>x.addon?.golf)?'GOLF':'',people.some(x=>x.addon?.rider)?'RIDER':''].filter(Boolean);
+      const issue=[people.length>4?'More than 4 guests — review': '',...people.filter(x=>x.issue).map(x=>x.name+': '+x.issue)].filter(Boolean).join('; ');
+      const signature=JSON.stringify({people:people.map(x=>[x.id,x.name,x.raw,x.addon]),flags});
+      return {id:'rez:'+rez,rez,people,flags,issue,signature};
+    }).sort((a,b)=>a.rez.localeCompare(b.rez,undefined,{numeric:true}));
   }
-  function state(x){const old=history.get(x.id);return !old?'Not printed':old.name===x.name&&old.raw===x.raw&&old.golf===x.golf?'Printed':'Changed since print';}
+  function state(x){let old=history.get(x.id);return !old?'Not printed':old.signature===x.signature?'Printed':'Changed since print';}
+  function filtered(){const q=$('query').value.trim().toLowerCase();return rows.filter(x=>(x.rez+' '+x.people.map(p=>p.name+' '+p.seat).join(' ')).toLowerCase().includes(q));}
+  function face(x){return '<div class="envelope"><div class="rez">'+esc(x.rez)+'</div><div class="right"><div class="flags">'+esc(x.flags.join(' / '))+'</div>'+x.people.map(p=>'<div class="seat">'+esc(p.seat)+'</div>').join('')+'</div><div class="center">'+x.people.map(p=>'<div class="name">'+esc(p.name)+'</div>').join('')+'</div></div>';}
   function draw(){
-    const q=$('query').value.trim().toLowerCase(); const shown=rows.filter(x=>(x.name+' '+x.rez+' '+x.display).toLowerCase().includes(q));
-    $('rows').innerHTML=shown.map(x=>'<tr><td><input type="checkbox" data-id="'+esc(x.id)+'" '+(selected.has(x.id)?'checked ':'')+(x.issue||x.golf===null?'disabled':'')+'></td><td>'+esc(x.name)+'</td><td>'+esc(x.rez)+'</td><td>'+esc(x.display)+'</td><td>'+ (x.golf===null?'Review CSV':x.golf?'Golfer':'—')+'</td><td>'+esc(x.issue)+'</td><td>'+esc(state(x))+'</td></tr>').join('')||'<tr><td colspan="7">No matching guests.</td></tr>';
-    $('count').textContent=selected.size+' of 20 selected'; $('print').disabled=!selected.size;
-    const chosen=rows.filter(x=>selected.has(x.id));
-    $('preview').innerHTML=chosen.length?chosen.map(face).join(''):'Select guests to preview envelopes.';
+    const all=filtered(),pages=Math.max(1,Math.ceil(all.length/20));page=Math.min(page,pages-1);const shown=all.slice(page*20,page*20+20);
+    $('batch').textContent='Batch '+(page+1)+' of '+pages+' · '+shown.length+' reservations';
+    $('prev').disabled=page===0;$('next').disabled=page>=pages-1;
+    $('rows').innerHTML=shown.map(x=>'<tr><td><input type="checkbox" data-id="'+esc(x.id)+'" '+(selected.has(x.id)?'checked ':'')+(x.issue?'disabled':'')+' aria-label="Select reservation '+esc(x.rez)+'"></td><td>'+x.people.map(p=>esc(p.name)).join('<br>')+'</td><td>'+esc(x.rez)+'</td><td>'+x.people.map(p=>esc(p.seat)).join('<br>')+'</td><td>'+esc(x.flags.join(' / ')||'—')+'</td><td>'+esc(x.issue)+'</td><td>'+esc(state(x))+'</td></tr>').join('')||'<tr><td colspan="7">No matching reservations.</td></tr>';
+    $('count').textContent=selected.size+' of 20 envelopes selected';$('print').disabled=!selected.size;
+    const picked=rows.filter(x=>selected.has(x.id));$('preview').innerHTML=picked.length?picked.map(face).join(''):'Select reservations to preview envelopes.';
   }
-  function face(x){return '<div class="envelope"><div class="golfer">'+(x.golf?'GOLFER':'')+'</div><div class="center"><div class="name">'+esc(x.name)+'</div><div class="seat">'+esc(x.display)+'</div></div></div>';}
-  $('query').oninput=draw;
-  $('rows').onchange=e=>{if(!e.target.matches('[data-id]'))return;if(e.target.checked && selected.size>=20){$('notice').textContent='Each batch can contain up to 20 envelopes. Clear or deselect a guest first.';draw();return;}e.target.checked?selected.add(e.target.dataset.id):selected.delete(e.target.dataset.id);draw();};
-  $('all').onclick=()=>{const q=$('query').value.trim().toLowerCase(); rows.filter(x=>!x.issue&&x.golf!==null&&!selected.has(x.id)&&state(x)!=='Printed'&&(x.name+' '+x.rez+' '+x.display).toLowerCase().includes(q)).slice(0,20-selected.size).forEach(x=>selected.add(x.id));$('notice').textContent='Up to 20 unprinted or changed guests selected. Mark a successful print, then clear the selection to choose the next batch.';draw();};
+  $('query').oninput=()=>{page=0;selected.clear();draw();};
+  $('prev').onclick=()=>{page--;selected.clear();draw();};$('next').onclick=()=>{page++;selected.clear();draw();};
+  $('rows').onchange=e=>{if(!e.target.matches('[data-id]'))return;e.target.checked?selected.add(e.target.dataset.id):selected.delete(e.target.dataset.id);draw();};
+  $('all').onclick=()=>{filtered().slice(page*20,page*20+20).filter(x=>!x.issue&&state(x)!=='Printed').forEach(x=>selected.add(x.id));draw();};
   $('clear').onclick=()=>{selected.clear();draw();};
-  $('csv').onchange=async e=>{try {
-    const file=e.target.files[0]; if(!file)return;
-    if(!window.opener||window.opener.closed)throw Error('Reopen this page from the seating manager.');
-    const result=window.opener.parseEnvelopeGolfCSV(await file.text(),data.eventName,data.eventId);
-    golfers=new Map(result.entries); selected.clear();makeRows();draw();
-    const missing=rows.filter(x=>x.golf===null).length;
-    $('notice').textContent='Golf list loaded: '+result.count+' golfers. '+missing+' seating-manager guests were not found in this CSV and must be reviewed. Reload the latest CSV after changes.';
-  }catch(err){golfers=null;selected.clear();makeRows();draw();$('notice').textContent='Could not use this CSV: '+err.message;}};
-  function print(items,test){
-    const w=window.open('','_blank');if(!w){$('notice').textContent='Allow pop-ups to print, then try again.';return false;}
-    w.document.open();w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Envelope print preview</title><style>'+document.getElementById('printStyle').textContent+' @media screen{body{background:#edf1f5}.previewTools{position:sticky;top:0;z-index:2;background:white;padding:16px;font:15px Arial;box-shadow:0 2px 8px #0002}.previewTools button{font:inherit;padding:8px 16px}.envelope{margin:18px auto;box-shadow:0 2px 10px #0003}} @media print{.previewTools{display:none!important}}</style></head><body><div class="previewTools"><strong>Envelope print preview</strong><p>Choose #10 envelope (9.5 × 4.125 in), landscape, actual size / 100%, and turn off headers and footers. Check the printer feed with a test first.</p><button onclick="window.print()">Print envelopes</button> <button onclick="window.close()">Close preview</button><p>After printing, return to the Envelope Printer page.</p></div>'+items.map(face).join('')+'</body></html>');w.document.close();w.focus();return true;
+  $('csv').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;if(!window.opener||window.opener.closed)throw Error('Reopen this page from the seating manager.');const result=window.opener.parseEnvelopeGolfCSV(await file.text(),data.eventName,data.eventId);addons=new Map(result.entries);selected.clear();makeRows();draw();$('notice').textContent=result.count+' golfers and '+result.riders+' riders found in the CSV. Missing guests and seating conflicts require review.';}catch(err){addons=null;selected.clear();makeRows();draw();$('notice').textContent='Could not use this CSV: '+err.message;}};
+  function print(items){
+    const w=window.open('','_blank');if(!w){$('notice').textContent='Allow pop-ups to open the preview.';return false;}
+    w.document.open();w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Envelope print preview</title><style>'+$('printStyle').textContent+' @media screen{body{background:#edf1f5}.previewTools{position:sticky;top:0;z-index:2;background:white;padding:16px;font:15px Arial}.previewTools button{font:inherit;padding:8px 16px}.envelope{margin:18px auto;box-shadow:0 2px 10px #0003}} @media print{.previewTools{display:none!important}}</style></head><body><div class="previewTools"><strong>Envelope print preview</strong><p>Choose #10 envelope (9.5 × 4.125 in), landscape, 100% / actual size; turn off headers and footers. Test the feed first.</p><button onclick="window.print()">Print envelopes</button> <button onclick="window.close()">Close preview</button></div>'+items.map(face).join('')+'</body></html>');w.document.close();w.focus();return true;
   }
-  $('test').onclick=()=>print([{name:'Sample Guest',display:'Table 48 · Seat 3',golf:true}],true);
-  $('print').onclick=()=>{const items=rows.filter(x=>selected.has(x.id));if(print(items,false)){pending=items.map(({id,name,raw,golf})=>({id,name,raw,golf}));$('mark').disabled=false;$('notice').textContent='After the envelopes print successfully, select Mark last print successful.';}};
+  $('test').onclick=()=>print([{rez:'2040384',flags:['GOLF','RIDER'],people:[{name:'Brown, Douglas',seat:'Table 1  Seat 10'},{name:'Brown, MacKenzie',seat:'Table 1  Seat 1'}]}]);
+  $('print').onclick=()=>{const items=rows.filter(x=>selected.has(x.id));if(items.length&&print(items)){pending=items.map(x=>({version:2,id:x.id,signature:x.signature}));$('mark').disabled=false;$('notice').textContent='After printing successfully, select Mark last print successful.';}};
   $('mark').onclick=async()=>{try{if(!window.opener||window.opener.closed)throw Error('Reopen this page from the seating manager.');await window.opener.saveEnvelopePrint(data.eventId,pending);pending.forEach(x=>history.set(x.id,x));pending=[];$('mark').disabled=true;$('notice').textContent='Print status saved.';draw();}catch(e){$('notice').textContent='Could not save print status: '+e.message;}};
-  $('refresh').onclick=async()=>{try{const fresh=await window.opener.fetchEnvelopeData(data.eventId);data=fresh;history.clear();(data.history||[]).forEach(r=>(r.new_value?.envelopes||[]).forEach(x=>history.set(String(x.id),x)));selected.clear();golfers=null;makeRows();draw();$('csv').value='';$('notice').textContent='Seating refreshed. Load the latest RezMagic CSV again to confirm golfer status.';}catch(e){$('notice').textContent='Refresh failed: '+e.message;}};
-  makeRows();draw();
+  $('refresh').onclick=async()=>{try{data=await window.opener.fetchEnvelopeData(data.eventId);readHistory();selected.clear();addons=null;page=0;makeRows();draw();$('csv').value='';$('notice').textContent='Seating refreshed. Load the latest RezMagic CSV again.';}catch(e){$('notice').textContent='Refresh failed: '+e.message;}};
+  readHistory();makeRows();draw();
 }
 
 function parseEnvelopeGolfCSV(text,eventName,eventId) {
@@ -1794,12 +1799,12 @@ function parseEnvelopeGolfCSV(text,eventName,eventId) {
     if(!event || eventKey(event)!==eventKey(eventName) || (year&&expected&&year.slice(-2)!==expected))continue;
     matchedEvent++;
     const rez=importValue(row,['RezId1']),name=importValue(row,['PartyName']);if(!rez||!name)continue;
-    const k=key(rez,name);if(!entries.has(k))entries.set(k,false);
+    const k=key(rez,name);if(!entries.has(k))entries.set(k,{golf:false,rider:false});
     const product=importValue(row,['AddOnProductName']),choice=importValue(row,['AddOnCategoryName']);
-    if(/golf/i.test(product)&&!/ride\s*along/i.test(product)&&choice&&!/^(?:no|none|false|0|cancelled|canceled)$/i.test(choice.trim()))entries.set(k,true);
+    if(/golf/i.test(product)&&choice&&!/^(?:no|none|false|0|cancelled|canceled)$/i.test(choice.trim())){if(/ride\s*along/i.test(product))entries.get(k).rider=true;else entries.get(k).golf=true;}
   }
   if(!matchedEvent)throw Error('This CSV does not match the selected event.');
-  return {entries:[...entries],count:[...entries.values()].filter(Boolean).length};
+  return {entries:[...entries],count:[...entries.values()].filter(x=>x.golf).length,riders:[...entries.values()].filter(x=>x.rider).length};
 }
 async function fetchEnvelopeData(eventId){
   if(activeEvent()?.id!==eventId)throw Error('Select the original event in the seating manager.');
@@ -1816,7 +1821,7 @@ async function openEnvelopePrinter(){
   const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open the envelope printer.','warn');return;}
   w.document.write('<p>Loading current seating…</p>');let data;try{data=await fetchEnvelopeData(event.id);}catch(e){w.document.body.textContent='Could not load envelopes: '+e.message;return;}
   const payload=JSON.stringify(data).replace(/</g,'\\u003c');
-  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Envelope Printer</title><style>*{box-sizing:border-box}body{font:15px Arial;color:#152b43;background:#f3f6fa;margin:0}.controls{max-width:1100px;margin:auto;padding:24px}button,input{font:inherit}button{padding:9px 12px;background:white;border:1px solid #b7c5d5;border-radius:6px;cursor:pointer}button.primary{background:#14786d;color:white}button:disabled{opacity:.45}.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.notice{background:#fff5d8;padding:12px;line-height:1.5}table{width:100%;border-collapse:collapse;background:white}td,th{padding:8px;border-bottom:1px solid #dde4e8;text-align:left}#preview{display:flex;gap:15px;flex-wrap:wrap}#preview .envelope{zoom:.55;box-shadow:0 2px 10px #0003}</style><style id="printStyle">@page{size:9.5in 4.125in;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}.envelope{position:relative;width:9.5in;height:4.125in;background:white;color:#000;break-after:page;page-break-after:always;font-family:Arial,sans-serif}.envelope:last-child{break-after:auto;page-break-after:auto}.golfer{position:absolute;right:.45in;top:.35in;font-size:17pt;font-weight:bold}.center{position:absolute;left:.65in;right:.65in;top:1.3in;text-align:center}.name{font-size:26pt;font-weight:bold;line-height:1.25;overflow-wrap:anywhere}.seat{font-size:19pt;margin-top:.2in}@media print{body{margin:0}}</style></head><body><main class="controls"><h1>Envelope Printer</h1><p>Print guest names, seats, and golfer indicators on #10 envelopes.</p><p class="notice">Load the latest RezMagic Guest List with AddOns CSV to identify golfers. Only the golf outing add-on marks a golfer; ride-along guests are separate. Guests missing from the CSV or without a seat are flagged for review. Choose #10 envelope paper, 100% / actual size, and turn off headers and footers. Test your printer’s feed and alignment first.</p><div class="tools"><label>RezMagic CSV <input type="file" id="csv" accept=".csv,text/csv"></label><button id="refresh">Refresh seating</button><button id="test">Preview test envelope</button></div><p id="notice" role="status">Load the current CSV to enable printing.</p><div class="tools"><input type="search" id="query" placeholder="Search name, reservation or seat"><button id="all">Select up to 20 unprinted</button><button id="clear">Clear selection</button><strong id="count"></strong><button class="primary" id="print" disabled>Preview selected envelopes</button><button id="mark" disabled>Mark last print successful</button></div><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table / seat</th><th>Golf</th><th>Review</th><th>Print status</th></tr></thead><tbody id="rows"></tbody></table><h2>Preview</h2><p>Showing all selected envelopes. Each preview represents one #10 envelope.</p><div id="preview"></div></main><script>(${envelopeWindow.toString()})(${payload});<\/script></body></html>`;
+  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Envelope Printer</title><style>*{box-sizing:border-box}body{font:15px Arial;color:#152b43;background:#f3f6fa;margin:0}.controls{max-width:1100px;margin:auto;padding:24px}button,input{font:inherit}button{padding:9px 12px;background:white;border:1px solid #b7c5d5;border-radius:6px;cursor:pointer}button.primary{background:#14786d;color:white}button:disabled{opacity:.45}.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.notice{background:#fff5d8;padding:12px;line-height:1.5}table{width:100%;border-collapse:collapse;background:white}td,th{padding:8px;border-bottom:1px solid #dde4e8;text-align:left}#preview{display:flex;gap:15px;flex-wrap:wrap}#preview .envelope{zoom:.55;box-shadow:0 2px 10px #0003}</style><style id="printStyle">@page{size:9.5in 4.125in;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}.envelope{position:relative;width:9.5in;height:4.125in;background:white;color:#000;break-after:page;page-break-after:always;font-family:Arial,sans-serif}.envelope:last-child{break-after:auto;page-break-after:auto}.rez{position:absolute;left:.32in;top:.27in;font:12pt Arial,sans-serif}.right{position:absolute;right:.35in;top:.25in;width:2.8in;text-align:right;font:14pt Arial,sans-serif;line-height:1.2}.flags{min-height:.25in}.center{position:absolute;left:.45in;right:.45in;top:1.45in;text-align:center}.name{font:24pt/1.15 Arial,sans-serif;overflow-wrap:anywhere}.seat{font:14pt/1.2 Arial,sans-serif}@media print{body{margin:0}}</style></head><body><main class="controls"><h1>Envelope Printer</h1><p>One #10 envelope per reservation, in reservation-number order.</p><p class="notice">Load the latest RezMagic Guest List with AddOns CSV to identify golfers. Golf outings and ride-along add-ons are identified separately. Reservations with more than four guests are flagged for review. Guests missing from the CSV or without a seat are flagged for review. Choose #10 envelope paper, 100% / actual size, and turn off headers and footers. Test your printer’s feed and alignment first.</p><div class="tools"><label>RezMagic CSV <input type="file" id="csv" accept=".csv,text/csv"></label><button id="refresh">Refresh seating</button><button id="test">Preview test envelope</button></div><p id="notice" role="status">Load the current CSV to enable printing.</p><div class="tools"><input type="search" id="query" placeholder="Search name, reservation or seat"><button id="prev">← Previous batch</button><strong id="batch"></strong><button id="next">Next batch →</button><button id="all">Select unprinted in batch</button><button id="clear">Clear selection</button><strong id="count"></strong><button class="primary" id="print" disabled>Preview selected envelopes</button><button id="mark" disabled>Mark last print successful</button></div><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table / seat</th><th>Golf</th><th>Review</th><th>Print status</th></tr></thead><tbody id="rows"></tbody></table><h2>Preview</h2><p>Each preview represents one reservation on one #10 envelope.</p><div id="preview"></div></main><script>(${envelopeWindow.toString()})(${payload});<\/script></body></html>`;
   w.document.open();w.document.write(html);w.document.close();
 }
 $('envelopePrinter').addEventListener('click',openEnvelopePrinter);
