@@ -1499,14 +1499,14 @@ async function loadAll({quiet=false}={}) {
 
 
 // Dinner cards use guest-specific selections saved by the RezMagic import.
-function dinnerCardsWindow(data) {
+function dinnerCardsWindow(data, previous={}) {
   const byId = id => document.getElementById(id);
   const safe = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let batch = 0;
-  let query = '';
-  let tableFilter = '';
-  let checked = new Set();
-  let pendingPrint = [];
+  let query = previous.query || '';
+  let tableFilter = previous.tableFilter || '';
+  let checked = new Set(previous.checked || []);
+  let pendingPrint = previous.pendingPrint || [];
   const printHistory = new Map();
   (data.printHistory || []).forEach(record => (record.new_value?.cards || []).forEach(card => printHistory.set(String(card.id), card)));
   const list = data.guests.map(g => {
@@ -1524,6 +1524,10 @@ function dinnerCardsWindow(data) {
     list.sort((a,b)=>(a.table ?? 999)-(b.table ?? 999)||(a.seat ?? 999)-(b.seat ?? 999)||a.name.localeCompare(b.name));
   }
   syncCustomCards();
+  checked=new Set([...checked].filter(id=>list.some(x=>x.id===id&&!x.issue)));
+  byId('searchCards').value=query;byId('tableFilter').value=tableFilter;
+  byId('confirmPrinted').disabled=!pendingPrint.length;
+  if(pendingPrint.length)byId('printNotice').textContent='After the cards print successfully, click Mark last print successful.';
   function printState(x) {
     const old=printHistory.get(x.id);
     if(!old)return 'Not printed';
@@ -1624,30 +1628,26 @@ function dinnerCardsWindow(data) {
   }
   async function printCards(picked) {
     if(!picked.length || picked.length>60)return;
-    try { if(document.fonts) await document.fonts.ready; } catch (_) {}
-    // Keep the working page intact. Some browsers can lose a dynamically
-    // created page when it is itself the print target.
-    renderCards(picked);
-    const frame=document.createElement('iframe');
-    frame.setAttribute('title','Dinner place card print');
-    frame.style.cssText='position:fixed;width:1px;height:1px;left:-10000px;top:0;border:0';
-    document.body.appendChild(frame);
-    const target=frame.contentWindow;
-    const doc=target.document;
+    // Open synchronously while the click still has permission to open a window.
+    const target=window.open('', '_blank');
+    if(!target){pendingPrint=[];byId('confirmPrinted').disabled=true;byId('printNotice').textContent='Allow pop-ups to print the cards, then try again.';return;}
     try {
+      target.document.write('<p>Preparing cards for printing…</p>');
+      try { if(document.fonts) await document.fonts.ready; } catch (_) {}
+      renderCards(picked);
       const styles=[...document.querySelectorAll('link[rel="stylesheet"],style')].map(node=>node.outerHTML).join('');
       const font=document.documentElement.style.getPropertyValue('--script-font');
+      const doc=target.document;
       doc.open();
-      doc.write('<!doctype html><html><head><meta charset="utf-8"><title>Dinner Place Cards</title>'+styles+'</head><body><div class="printArea">'+byId('printArea').innerHTML+'</div></body></html>');
+      doc.write('<!doctype html><html><head><meta charset="utf-8"><title>Print Dinner Place Cards</title>'+styles+'<style>@media print{.printWindowTools{display:none!important}} @media screen{.printWindowTools{padding:20px;text-align:center;font:16px Arial}}</style></head><body><div class="printWindowTools"><p>After printing, return to the Dinner Place Cards tab to mark the cards successful.</p><button onclick="window.close()">Close print window</button></div><div class="printArea">'+byId('printArea').innerHTML+'</div></body></html>');
       doc.close();
       if(font)doc.documentElement.style.setProperty('--script-font',font);
       if(doc.fonts)try{await doc.fonts.ready;}catch(_){}
-      target.onafterprint=()=>{frame.remove();};
       target.focus();target.print();
     } catch(error) {
-      frame.remove();
-      pendingPrint=[]; byId('confirmPrinted').disabled=true;
+      pendingPrint=[];byId('confirmPrinted').disabled=true;
       byId('printNotice').textContent='Could not open print: '+error.message;
+      try{target.close();}catch(_){}
     } finally {
       renderCards(list.filter(x=>checked.has(x.id)));
     }
@@ -1656,7 +1656,17 @@ function dinnerCardsWindow(data) {
   byId('testPrint').onclick=()=>{pendingPrint=[];byId('confirmPrinted').disabled=true;byId('printNotice').textContent='Test sheets do not change print status.';return printCards(Array.from({length:6},(_,i)=>({name:'Test Print '+(i+1),table:99,seat:i+1,meal:'Test meal'})));};
   byId('scriptFont').onchange=e=>{document.documentElement.style.setProperty('--script-font',e.target.value==='allura'?'Allura':'Great Vibes');renderCards(list.filter(x=>checked.has(x.id)));};
   if(document.fonts) document.fonts.ready.then(()=>renderCards(list.filter(x=>checked.has(x.id))));
-  byId('reload').onclick=()=>{if(window.opener && !window.opener.closed){window.opener.openDinnerCards();window.close();}else{alert('Return to the seating manager and reopen Dinner Place Cards.');}};
+  byId('reload').onclick=async()=>{
+    const button=byId('reload');
+    if(!window.opener || window.opener.closed){byId('printNotice').textContent='Reopen Dinner Place Cards from the seating manager to refresh.';return;}
+    button.disabled=true;button.textContent='Refreshing…';
+    try{
+      const fresh=await window.opener.fetchDinnerCardsData();
+      dinnerCardsWindow(fresh,{query,tableFilter,checked:[...checked],pendingPrint});
+      byId('printNotice').textContent=pendingPrint.length?'Data refreshed. After the cards print successfully, click Mark last print successful.':'Data refreshed.';
+    }catch(error){byId('printNotice').textContent='Refresh failed: '+error.message;}
+    finally{button.disabled=false;button.textContent='Refresh';}
+  };
   draw();
 }
 async function saveDinnerCardPrint(cards) {
@@ -1669,16 +1679,20 @@ async function saveDinnerCustomCard(card,deleted) {
   if(!card || !String(card.id||'').startsWith('custom-'))throw new Error('Invalid custom card.');
   await api('audit_log',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({user_id:session.user.id,action:'dinner_custom_card',entity_type:'event',entity_id:'rbnye26',new_value:{card,deleted:!!deleted}})});
 }
+async function fetchDinnerCardsData() {
+  if(activeEvent()?.id !== 'rbnye26')throw new Error('Open RBNYE in the seating manager first.');
+  const before=lastLoad;await loadAll({quiet:true});
+  if(lastLoad===before)throw new Error('Could not refresh shared seating data.');
+  const [printHistory,customHistory]=await Promise.all([apiAll('audit_log?select=*&action=eq.dinner_cards_printed&order=created_at.asc,id.asc'),apiAll('audit_log?select=*&action=eq.dinner_custom_card&order=created_at.asc,id.asc')]);
+  return {guests,assignments,printHistory,customHistory,tableRows:RBNYE_TABLE_ROWS,blueTables:[...RBNYE_BLUE_TABLES]};
+}
 async function openDinnerCards() {
   if (activeEvent()?.id !== 'rbnye26') { setStatus('Dinner place cards are available for Rick Braun’s New Year’s Eve.', 'warn'); return; }
   const w=window.open('', '_blank');
   if(!w){setStatus('Allow pop-ups to open dinner place cards.','warn');return;}
   w.document.write('<p>Loading current seating…</p>');
-  const before=lastLoad; await loadAll({quiet:true});
-  if(lastLoad===before){w.document.body.textContent='Could not refresh shared data. Close this window and try again.';return;}
-  let printHistory,customHistory;
-  try{[printHistory,customHistory]=await Promise.all([apiAll('audit_log?select=*&action=eq.dinner_cards_printed&order=created_at.asc,id.asc'),apiAll('audit_log?select=*&action=eq.dinner_custom_card&order=created_at.asc,id.asc')]);}catch(error){w.document.body.textContent='Could not load print history: '+error.message;return;}
-  const payload=JSON.stringify({guests,assignments,printHistory,customHistory,tableRows:RBNYE_TABLE_ROWS,blueTables:[...RBNYE_BLUE_TABLES]}).replace(/</g,'\\u003c');
+  let data;try{data=await fetchDinnerCardsData();}catch(error){w.document.body.textContent='Could not load dinner cards: '+error.message;return;}
+  const payload=JSON.stringify(data).replace(/</g,'\\u003c');
   const html=`<!doctype html><html><head><meta charset="utf-8"><title>Dinner Place Cards</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Allura&family=Great+Vibes&family=Lato:wght@400;700&display=swap" rel="stylesheet"><style>
     *{box-sizing:border-box}body{font:15px Arial,sans-serif;color:#152b43;margin:0;background:#f3f6fa}.controls{max-width:1100px;margin:auto;padding:24px}h1{margin:0 0 8px}p{line-height:1.4}button,input{font:inherit}button{padding:9px 13px;border:1px solid #b7c5d5;border-radius:6px;background:white;cursor:pointer}button.primary{background:#14786d;color:white;border:0}button:disabled{opacity:.45;cursor:default}.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.tools input[type=search]{padding:9px;width:260px}.notice{background:#fff5d8;padding:12px;border-radius:6px}table{background:white;width:100%;border-collapse:collapse}th,td{padding:9px;border-bottom:1px solid #dce4ec;text-align:left}.issue{color:#a33b22}.printArea{display:none}
     .tentMapWrap{overflow:auto;background:#fff;border:1px solid #dce4ec;border-radius:10px;padding:14px}.tentMap{width:max-content;min-width:100%;display:flex;flex-direction:column;align-items:center;gap:7px}.tentMapRow{display:flex;justify-content:center;gap:5px;min-width:max-content}.tentMapBank{display:flex;justify-content:center;gap:5px;flex:0 0 auto}.tentMapBank:nth-child(2){flex:0 0 289px}.tentTable{width:44px;height:44px;border-radius:50%;padding:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05;flex:none}.tentTable.blue{background:#dce8ff;border:1px solid #5276c1}.tentTable.gold{background:#fff1be;border:1px solid #bb973b}.tentTable.complete{box-shadow:0 0 0 3px #20845c}.tentTable.changed{box-shadow:0 0 0 3px #d1791e}.tentTable small{font-size:9px}.tentMapStage{text-align:center;font-size:12px;color:#596b7b;font-weight:bold;margin-bottom:10px}.printNotice{font-size:13px;color:#596b7b}
@@ -5514,5 +5528,6 @@ setInterval(() => {
 </script>
 </body>
 </html>
+
 
 
