@@ -482,6 +482,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
         <button id="hotelCommentChanges" type="button">Hotel Comment Changes</button>
         <button id="dinnerCards" type="button">Dinner Place Cards</button>
+        <button id="envelopePrinter" type="button">Envelope Printer</button>
         <button id="workGold" class="workModeBtn" data-work-mode="gold">Seat Next · Gold <span id="goldWorkBadge" class="workBadge">0</span></button>
         <button id="workBlue" class="workModeBtn" data-work-mode="blue">Needs Blue Seating <span id="blueWorkBadge" class="workBadge">0</span></button>
         <button id="workSeatUpgrade" class="workModeBtn" data-work-mode="seatupgrade">Seat Gold to Blue <span id="seatUpgradeBadge" class="workBadge">0</span></button>
@@ -1704,6 +1705,97 @@ async function openDinnerCards() {
   w.document.open();w.document.write(html);w.document.close();
 }
 $('dinnerCards').addEventListener('click', openDinnerCards);
+
+function envelopeWindow(data) {
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const key = (rez,name) => String(rez).trim()+'\u0000'+String(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+  let selected = new Set(), golfers = null, rows = [], pending = [];
+  const history = new Map();
+  (data.history || []).forEach(r => (r.new_value?.envelopes || []).forEach(x => history.set(String(x.id),x)));
+  function makeRows(){
+    rows=data.guests.map(g=>{
+      const seats=data.assignments.filter(a=>String(a.guest_id)===String(g.id)&&String(a.rez_id)===String(g.rez_id));
+      const raw=seats.length===1?String(seats[0].seat_id||''):'';
+      const table=raw.match(/^T(\d{3})-(\d{2})$/);
+      const display=table?'Table '+(Number(table[1])===0?'00':Number(table[1]))+' · Seat '+Number(table[2]):raw.match(/^TT\d+$/)?'Table '+Number(raw.slice(2)):raw?'Seat '+raw:'Seat needed';
+      const k=key(g.rez_id,g.guest_name);
+      return {id:String(g.id),name:String(g.guest_name||''),rez:String(g.rez_id||''),display,raw,issue:seats.length>1?'Multiple seats — review':!raw?'Seat needed':'',golf: golfers ? (golfers.has(k)?golfers.get(k):null) : null};
+    }).sort((a,b)=>a.name.localeCompare(b.name)||a.rez.localeCompare(b.rez,undefined,{numeric:true}));
+  }
+  function state(x){const old=history.get(x.id);return !old?'Not printed':old.name===x.name&&old.raw===x.raw&&old.golf===x.golf?'Printed':'Changed since print';}
+  function draw(){
+    const q=$('query').value.trim().toLowerCase(); const shown=rows.filter(x=>(x.name+' '+x.rez+' '+x.display).toLowerCase().includes(q));
+    $('rows').innerHTML=shown.map(x=>'<tr><td><input type="checkbox" data-id="'+esc(x.id)+'" '+(selected.has(x.id)?'checked ':'')+(x.issue||x.golf===null?'disabled':'')+'></td><td>'+esc(x.name)+'</td><td>'+esc(x.rez)+'</td><td>'+esc(x.display)+'</td><td>'+ (x.golf===null?'Review CSV':x.golf?'Golfer':'—')+'</td><td>'+esc(x.issue)+'</td><td>'+esc(state(x))+'</td></tr>').join('')||'<tr><td colspan="7">No matching guests.</td></tr>';
+    $('count').textContent=selected.size+' selected'; $('print').disabled=!selected.size;
+    const chosen=rows.filter(x=>selected.has(x.id));
+    $('preview').innerHTML=chosen.length?chosen.slice(0,3).map(face).join(''):'Select guests to preview envelopes.';
+  }
+  function face(x){return '<div class="envelope"><div class="golfer">'+(x.golf?'GOLFER':'')+'</div><div class="center"><div class="name">'+esc(x.name)+'</div><div class="seat">'+esc(x.display)+'</div></div></div>';}
+  $('query').oninput=draw;
+  $('rows').onchange=e=>{if(!e.target.matches('[data-id]'))return;e.target.checked?selected.add(e.target.dataset.id):selected.delete(e.target.dataset.id);draw();};
+  $('all').onclick=()=>{const q=$('query').value.trim().toLowerCase(); rows.filter(x=>!x.issue&&x.golf!==null&&(x.name+' '+x.rez+' '+x.display).toLowerCase().includes(q)).forEach(x=>selected.add(x.id));draw();};
+  $('clear').onclick=()=>{selected.clear();draw();};
+  $('csv').onchange=async e=>{try {
+    const file=e.target.files[0]; if(!file)return;
+    if(!window.opener||window.opener.closed)throw Error('Reopen this page from the seating manager.');
+    const result=window.opener.parseEnvelopeGolfCSV(await file.text(),data.eventName,data.eventId);
+    golfers=new Map(result.entries); selected.clear();makeRows();draw();
+    const missing=rows.filter(x=>x.golf===null).length;
+    $('notice').textContent='Golf list loaded: '+result.count+' golfers. '+missing+' seating-manager guests were not found in this CSV and must be reviewed. Reload the latest CSV after changes.';
+  }catch(err){golfers=null;selected.clear();makeRows();draw();$('notice').textContent='Could not use this CSV: '+err.message;}};
+  function print(items,test){
+    const w=window.open('','_blank');if(!w){$('notice').textContent='Allow pop-ups to print, then try again.';return false;}
+    w.document.open();w.document.write('<!doctype html><html><head><title>Print envelopes</title><style>'+document.getElementById('printStyle').textContent+'</style></head><body>'+items.map(face).join('')+'</body></html>');w.document.close();w.focus();w.print();return true;
+  }
+  $('test').onclick=()=>print([{name:'Sample Guest',display:'Table 48 · Seat 3',golf:true}],true);
+  $('print').onclick=()=>{const items=rows.filter(x=>selected.has(x.id));if(print(items,false)){pending=items.map(({id,name,raw,golf})=>({id,name,raw,golf}));$('mark').disabled=false;$('notice').textContent='After the envelopes print successfully, select Mark last print successful.';}};
+  $('mark').onclick=async()=>{try{if(!window.opener||window.opener.closed)throw Error('Reopen this page from the seating manager.');await window.opener.saveEnvelopePrint(data.eventId,pending);pending.forEach(x=>history.set(x.id,x));pending=[];$('mark').disabled=true;$('notice').textContent='Print status saved.';draw();}catch(e){$('notice').textContent='Could not save print status: '+e.message;}};
+  $('refresh').onclick=async()=>{try{const fresh=await window.opener.fetchEnvelopeData(data.eventId);data=fresh;history.clear();(data.history||[]).forEach(r=>(r.new_value?.envelopes||[]).forEach(x=>history.set(String(x.id),x)));selected.clear();golfers=null;makeRows();draw();$('csv').value='';$('notice').textContent='Seating refreshed. Load the latest RezMagic CSV again to confirm golfer status.';}catch(e){$('notice').textContent='Refresh failed: '+e.message;}};
+  makeRows();draw();
+}
+
+function parseEnvelopeGolfCSV(text,eventName,eventId) {
+  const parsed=parseCSV(text), list=parsed.rows;
+  if(!list.length)throw Error('The file contains no guest rows.');
+  const headers=Object.keys(list[0]).map(x=>x.replace(/^\uFEFF/,'').trim().toLowerCase());
+  for(const name of ['rezid1','partyname','addonproductname','addoncategoryname'])if(!headers.includes(name))throw Error('Missing '+name+' column. Choose the RezMagic Guest List with AddOns CSV.');
+  const entries=new Map();let matchedEvent=0;
+  const key=(rez,name)=>String(rez).trim()+'\u0000'+String(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+  for(const row of list){
+    const event=importValue(row,['ProductName','EventName','Event Name','Event']);
+    const eventKey=x=>String(x).toLowerCase().replace(/^the\s+/,'').replace(/\s+20\d{2}\s*$/,'').trim();
+    const year=event.match(/\b(20\d{2})\s*$/)?.[1], expected=String(eventId).match(/(\d{2})$/)?.[1];
+    if(!event || eventKey(event)!==eventKey(eventName) || (year&&expected&&year.slice(-2)!==expected))continue;
+    matchedEvent++;
+    const rez=importValue(row,['RezId1']),name=importValue(row,['PartyName']);if(!rez||!name)continue;
+    const k=key(rez,name);if(!entries.has(k))entries.set(k,false);
+    const product=importValue(row,['AddOnProductName']),choice=importValue(row,['AddOnCategoryName']);
+    if(/golf/i.test(product)&&!/ride\s*along/i.test(product)&&choice&&!/^(?:no|none|false|0|cancelled|canceled)$/i.test(choice.trim()))entries.set(k,true);
+  }
+  if(!matchedEvent)throw Error('This CSV does not match the selected event.');
+  return {entries:[...entries],count:[...entries.values()].filter(Boolean).length};
+}
+async function fetchEnvelopeData(eventId){
+  if(activeEvent()?.id!==eventId)throw Error('Select the original event in the seating manager.');
+  const before=lastLoad;await loadAll({quiet:true});if(lastLoad===before)throw Error('Could not refresh seating data.');
+  const history=await apiAll('audit_log?select=*&action=eq.envelope_printed&order=created_at.asc,id.asc');
+  return {eventId,eventName:activeEvent().name,guests,assignments,history:history.filter(x=>String(x.entity_id)===eventId)};
+}
+async function saveEnvelopePrint(eventId,envelopes){
+  if(activeEvent()?.id!==eventId||!session?.user?.id||!envelopes.length)throw Error('Select the original event and sign in again.');
+  await api('audit_log',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({user_id:session.user.id,action:'envelope_printed',entity_type:'event',entity_id:eventId,new_value:{envelopes}})});
+}
+async function openEnvelopePrinter(){
+  const event=activeEvent();if(!event){setStatus('Select an event first.','warn');return;}
+  const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open the envelope printer.','warn');return;}
+  w.document.write('<p>Loading current seating…</p>');let data;try{data=await fetchEnvelopeData(event.id);}catch(e){w.document.body.textContent='Could not load envelopes: '+e.message;return;}
+  const payload=JSON.stringify(data).replace(/</g,'\\u003c');
+  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Envelope Printer</title><style>*{box-sizing:border-box}body{font:15px Arial;color:#152b43;background:#f3f6fa;margin:0}.controls{max-width:1100px;margin:auto;padding:24px}button,input{font:inherit}button{padding:9px 12px;background:white;border:1px solid #b7c5d5;border-radius:6px;cursor:pointer}button.primary{background:#14786d;color:white}button:disabled{opacity:.45}.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.notice{background:#fff5d8;padding:12px;line-height:1.5}table{width:100%;border-collapse:collapse;background:white}td,th{padding:8px;border-bottom:1px solid #dde4e8;text-align:left}#preview{display:flex;gap:15px;flex-wrap:wrap}#preview .envelope{zoom:.55;box-shadow:0 2px 10px #0003}</style><style id="printStyle">@page{size:9.5in 4.125in;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}.envelope{position:relative;width:9.5in;height:4.125in;background:white;color:#000;break-after:page;page-break-after:always;font-family:Arial,sans-serif}.envelope:last-child{break-after:auto;page-break-after:auto}.golfer{position:absolute;right:.45in;top:.35in;font-size:17pt;font-weight:bold}.center{position:absolute;left:.65in;right:.65in;top:1.3in;text-align:center}.name{font-size:26pt;font-weight:bold;line-height:1.25;overflow-wrap:anywhere}.seat{font-size:19pt;margin-top:.2in}@media print{body{margin:0}}</style></head><body><main class="controls"><h1>Envelope Printer</h1><p>Print guest names, seats, and golfer indicators on #10 envelopes.</p><p class="notice">Load the latest RezMagic Guest List with AddOns CSV to identify golfers. Only the golf outing add-on marks a golfer; ride-along guests are separate. Guests missing from the CSV or without a seat are flagged for review. Choose #10 envelope paper, 100% / actual size, and turn off headers and footers. Test your printer’s feed and alignment first.</p><div class="tools"><label>RezMagic CSV <input type="file" id="csv" accept=".csv,text/csv"></label><button id="refresh">Refresh seating</button><button id="test">Print test envelope</button></div><p id="notice" role="status">Load the current CSV to enable printing.</p><div class="tools"><input type="search" id="query" placeholder="Search name, reservation or seat"><button id="all">Select shown guests</button><button id="clear">Clear selection</button><strong id="count"></strong><button class="primary" id="print" disabled>Print selected envelopes</button><button id="mark" disabled>Mark last print successful</button></div><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table / seat</th><th>Golf</th><th>Review</th><th>Print status</th></tr></thead><tbody id="rows"></tbody></table><h2>Preview</h2><p>Showing up to the first three selected envelopes.</p><div id="preview"></div></main><script>(${envelopeWindow.toString()})(${payload});<\/script></body></html>`;
+  w.document.open();w.document.write(html);w.document.close();
+}
+$('envelopePrinter').addEventListener('click',openEnvelopePrinter);
+
 
 
 // Review the original comments before announcing: keyword matches can include
