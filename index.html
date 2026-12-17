@@ -481,7 +481,7 @@ button[disabled]{opacity:.58;cursor:not-allowed}
         <button id="refresh">Refresh Shared Data</button>
         <button id="foodReport" type="button">Food &amp; Allergy Report</button>
         <button id="hotelTables" type="button">Hotel Tables · Excel</button>
-        <button id="reservationNames" type="button">Reservation Names · PDF</button>
+        <button id="reservationNames" type="button">Reservation Names · Excel</button>
         <button id="announcementReport" type="button">Birthdays &amp; Shout-outs</button>
         <button id="hotelCommentChanges" type="button">Hotel Comment Changes</button>
         <button id="dinnerCards" type="button">Dinner Place Cards</button>
@@ -1856,15 +1856,17 @@ function printReportPage(title,content,w){
 }
 $('hotelTables').addEventListener('click',async()=>{try{
   await refreshForReport(); if(!window.XLSX)throw Error('Excel export did not load. Check your connection and try again.');
-  const rows=reportSeatRows(), data=rows.map(x=>({'Table':reportTable(x.table),'Seat':x.seat??'','Guest':x.name,'Reservation #':x.rez,'Review':x.issue}));
-  const sheet=XLSX.utils.json_to_sheet(data,{header:['Table','Seat','Guest','Reservation #','Review']});sheet['!cols']=[{wch:14},{wch:9},{wch:30},{wch:18},{wch:28}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:data.length,c:4}})};
+  const rows=reportSeatRows(), data=rows.map(x=>({'Table':reportTable(x.table),'Seat':x.seat??'','Guest':x.name,'Reservation #':x.rez,'Notes':x.issue}));
+  const sheet=XLSX.utils.json_to_sheet(data,{header:['Table','Seat','Guest','Reservation #','Notes']});sheet['!cols']=[{wch:14},{wch:9},{wch:30},{wch:18},{wch:28}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:data.length,c:4}})};
   const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,sheet,'Tables');XLSX.writeFile(book,'Hotel-Table-Report.xlsx');
 }catch(e){setStatus(e.message,'warn');}});
-$('reservationNames').addEventListener('click',async()=>{const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open this report.','warn');return;}w.document.write('<p>Refreshing seating data…</p>');try{
-  await refreshForReport();const rows=reportSeatRows(), groups=new Map();rows.forEach(x=>{if(!groups.has(x.rez))groups.set(x.rez,[]);groups.get(x.rez).push(x);});
-  const body=[...groups].map(([rez,people])=>'<tr><td>'+esc(rez)+'</td><td>'+people.map(x=>esc(x.name)).join('<br>')+'</td><td>'+people.map(x=>esc(x.table===null?x.issue:'Table '+reportTable(x.table)+' · Seat '+x.seat)).join('<br>')+'</td></tr>').join('');
-  w.document.open();printReportPage('Reservation Names','<p>Reservations are ordered by their first assigned table and seat. Unassigned guests appear at the end; a reservation may span tables.</p><table><thead><tr><th>Reservation #</th><th>Guest names</th><th>Table / seat</th></tr></thead><tbody>'+body+'</tbody></table>',w);
-}catch(e){w.document.body.textContent=e.message;}});
+$('reservationNames').addEventListener('click',async()=>{try{
+  await refreshForReport(); if(!window.XLSX)throw Error('Excel export did not load. Check your connection and try again.');
+  const groups=new Map(); reportSeatRows().forEach(x=>{if(!groups.has(x.rez))groups.set(x.rez,[]);groups.get(x.rez).push(x);});
+  const rows=[...groups].map(([rez,people])=>({'Reservation #':rez,'Guest names':people.map(x=>x.name).join(' / '),'Table / seat':people.map(x=>x.name+': '+(x.table===null?x.issue:'Table '+reportTable(x.table)+' · Seat '+x.seat)).join(' | ')}));
+  const sheet=XLSX.utils.json_to_sheet(rows,{header:['Reservation #','Guest names','Table / seat']});sheet['!cols']=[{wch:18},{wch:48},{wch:75}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:rows.length,c:2}})};
+  const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,sheet,'Reservation Names');XLSX.writeFile(book,'Reservation-Names.xlsx');
+}catch(e){setStatus(e.message,'warn');}});
 $('foodReport').addEventListener('click',async()=>{const w=window.open('','_blank');if(!w){setStatus('Allow pop-ups to open this report.','warn');return;}w.document.write('<p>Refreshing comments…</p>');try{
   await refreshForReport();const pattern=/\b(?:allerg\w*|anaphyla\w*|intoleran\w*|celiac|coeliac|vegan|vegetarian|gluten|dairy|lactose|food|diet(?:ary)?|meal|eat|eating|nut(?:s)?|peanut\w*|shellfish|fish|seafood|shrimp|prawn|lobster|crab|oyster|egg\w*|milk|cheese|wheat|soy|sesame|melon|fruit|avocado|banana|kiwi|strawberr\w*|pineapple|mango|coconut|chicken|beef|pork|salmon|sugar|salt|garlic|onion|mushroom|tomato|pepper|corn|rice|bread|butter|sauce|dessert|buffet|dinner|lunch|breakfast|kosher|halal)\b/i;
   const found=[];reservations.forEach(r=>{const seen=new Set();[['Reservation comment',r.reservation_comments],['Guest comment',r.guest_comments]].forEach(([source,value])=>{const c=String(value||'').trim(),k=c.toLowerCase();if(!c||seen.has(k)||!pattern.test(c))return;seen.add(k);const rez=String(r.rez_id),names=rezGuests(rez).map(g=>g.guest_name).filter(Boolean).join(' / '),seats=rezSeats(rez).map(a=>a.seat_id).filter(Boolean).join(', ');found.push({rez,names,seats,source,c});});});
