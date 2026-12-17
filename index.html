@@ -1506,6 +1506,7 @@ function dinnerCardsWindow(data, previous={}) {
   let batch = 0;
   let query = previous.query || '';
   let tableFilter = previous.tableFilter || '';
+  let selectionOnly = false;
   let checked = new Set(previous.checked || []);
   let pendingPrint = previous.pendingPrint || [];
   const printHistory = new Map();
@@ -1566,7 +1567,7 @@ function dinnerCardsWindow(data, previous={}) {
       return '<button type="button" class="tentTable '+(blue.has(n)?'blue':'gold')+status+selected+'" data-table="'+n+'" title="Table '+label+': '+done+' of '+people.length+' cards marked printed" aria-label="Table '+label+', '+done+' of '+people.length+' cards marked printed"><b>'+label+'</b><small>'+done+'/'+people.length+'</small></button>';
     }).join('')+'</div>').join('')+'</div>').join('');
   }
-  function visible() { return list.filter(x => (!tableFilter || (x.table !== null && x.table === Number(tableFilter))) && (x.name+' '+x.rez+' '+(x.table ?? '')+' '+x.meal).toLowerCase().includes(query)); }
+  function visible() { return list.filter(x => (!selectionOnly || checked.has(x.id)) && (!tableFilter || (x.table !== null && x.table === Number(tableFilter))) && (x.name+' '+x.rez+' '+(x.table ?? '')+' '+x.meal).toLowerCase().includes(query)); }
   function currentRows() { return visible().slice(batch*30,batch*30+30); }
   function draw() {
     const rows=visible(), pages=Math.max(1,Math.ceil(rows.length/30)); batch=Math.min(batch,pages-1);
@@ -1582,7 +1583,7 @@ function dinnerCardsWindow(data, previous={}) {
   }
   byId('tableMapCards').onclick=e=>{
     const button=e.target.closest('button[data-table]'); if(!button)return;
-    tableFilter=button.dataset.table; byId('tableFilter').value=tableFilter;
+    selectionOnly=false; tableFilter=button.dataset.table; byId('tableFilter').value=tableFilter;
     query=''; byId('searchCards').value=''; batch=0;
     const eligible=list.filter(x=>x.table===Number(tableFilter)&&!x.issue);
     const add=eligible.filter(x=>!checked.has(x.id));
@@ -1598,13 +1599,15 @@ function dinnerCardsWindow(data, previous={}) {
       await window.opener.saveDinnerCardPrint(pendingPrint);
       pendingPrint.forEach(card=>printHistory.set(card.id,card));
       byId('printNotice').textContent=pendingPrint.length+' cards marked printed. If a seat, name or meal changes, the card will be flagged.';
-      pendingPrint=[];draw();
+      pendingPrint.forEach(card=>checked.delete(card.id));pendingPrint=[];tableFilter='';query='';selectionOnly=false;batch=0;byId('tableFilter').value='';byId('searchCards').value='';draw();
     }catch(error){byId('printNotice').textContent='Could not save print status: '+error.message;button.disabled=false;}
   };
+  byId('showAllCards').onclick=()=>{selectionOnly=false;tableFilter='';query='';batch=0;byId('tableFilter').value='';byId('searchCards').value='';draw();};
+  byId('showSelectedCards').onclick=()=>{selectionOnly=true;tableFilter='';query='';batch=0;byId('tableFilter').value='';byId('searchCards').value='';draw();};
   byId('previous').onclick=()=>{batch--;draw();};
   byId('next').onclick=()=>{batch++;draw();};
-  byId('searchCards').oninput=e=>{query=e.target.value.trim().toLowerCase();batch=0;draw();};
-  byId('tableFilter').oninput=e=>{tableFilter=e.target.value.trim();batch=0;draw();};
+  byId('searchCards').oninput=e=>{selectionOnly=false;query=e.target.value.trim().toLowerCase();batch=0;draw();};
+  byId('tableFilter').oninput=e=>{selectionOnly=false;tableFilter=e.target.value.trim();batch=0;draw();};
   byId('clearCards').onclick=()=>{checked.clear();draw();};
   byId('selectBatch').onchange=e=>{
     const ids=currentRows().filter(x=>!x.issue).map(x=>x.id);
@@ -1670,6 +1673,7 @@ function dinnerCardsWindow(data, previous={}) {
       doc.close();
       if(font)doc.documentElement.style.setProperty('--script-font',font);
       if(doc.fonts)try{await doc.fonts.ready;}catch(_){}
+      target.onafterprint=()=>{try{target.close();}catch(_){}try{window.focus();}catch(_){}};
       target.focus();target.print();
     } catch(error) {
       pendingPrint=[];byId('confirmPrinted').disabled=true;
@@ -1688,7 +1692,7 @@ function dinnerCardsWindow(data, previous={}) {
     button.disabled=true;button.textContent='Refreshing…';
     try{
       const fresh=await window.opener.fetchDinnerCardsData();
-      dinnerCardsWindow(fresh,{query,tableFilter,checked:[...checked],pendingPrint});
+      dinnerCardsWindow(fresh,{query:'',tableFilter:'',checked:[...checked],pendingPrint});
       byId('printNotice').textContent=pendingPrint.length?'Data refreshed. After the cards print successfully, click Mark last print successful.':'Data refreshed.';
     }catch(error){byId('printNotice').textContent='Refresh failed: '+error.message;}
     finally{button.disabled=false;button.textContent='Refresh';}
@@ -1726,7 +1730,7 @@ async function openDinnerCards() {
     @media screen{.printArea{display:grid;gap:16px;justify-content:center;padding:0 15px 35px}.sheet{zoom:.70;box-shadow:0 3px 15px #0002}.card{outline:1px dashed #a3aab5}.card:before{content:"";position:absolute;left:0;right:0;top:1.4375in;border-top:1px dashed #c8cdd3}.previewHelp{max-width:1100px;margin:25px auto 12px;padding:0 24px}.previewEmpty{color:#596b7b}}
     @page{size:letter portrait;margin:0}@media print{html,body{margin:0;padding:0;background:white}.controls,.previewHelp{display:none!important}.printArea{display:block}.sheet{break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}}
 
-  </style></head><body><main class="controls"><h1>Dinner Place Cards</h1><p>Current seating and guest meal selections · ${String(activeEvent().name).replace(/[&<>]/g,'')}</p><p class="notice">Select up to 30 guests at a time (5 Avery 5011 sheets). Search for guests or enter an exact table number; selections stay checked when you search again. Guests with a missing seat, missing meal, or conflicting information are flagged and cannot be selected. Refresh this page after seating or meal changes. Print on US Letter at <b>100% / actual size</b>, with headers and footers off. Test alignment on plain paper first.</p><h2>Choose a table</h2><p>Click tables to add their guests to your selection, then print up to 30 cards together. Purple outlines show selected tables. Each circle shows cards marked printed / cards at the table (including custom cards). Green outline: all current cards are marked printed. Orange outline: a card changed since printing.</p><div class="tentMapWrap"><div class="tentMapStage">STAGE</div><div class="tentMap" id="tableMapCards"></div></div><div id="selectionArea" class="tools"><input id="searchCards" type="search" placeholder="Search name, reservation or table"><label>Table <input id="tableFilter" type="number" min="0" max="107" placeholder="All" style="width:70px"></label><button id="previous">← Previous batch</button><strong id="batchLabel"></strong><button id="next">Next batch →</button><button id="reload">Refresh</button></div><div class="tools"><label><input id="selectBatch" type="checkbox"> Select shown guests</label><button id="clearCards">Clear selection</button><button id="addCustom" type="button">Add custom card</button><strong id="count"></strong><button id="testPrint" type="button">Print test sheet</button><button class="primary" id="print">Print selected cards</button><button id="confirmPrinted" type="button" disabled>Mark last print successful</button></div><form id="customForm" hidden><h3 id="customFormTitle">Add custom card</h3><p>Custom cards are shared for printing; they do not create a reservation or assign a seat on the seating chart.</p><input id="customId" type="hidden"><div class="tools"><label>Name <input id="customName" type="text" maxlength="120" required></label><label>Table <input id="customTable" type="number" min="0" max="107" required style="width:80px"></label><label>Seat (optional) <input id="customSeat" type="number" min="1" max="10" style="width:80px"></label><label>Dinner <select id="customMeal" required><option value="">Choose meal</option><option>Beef (Short Rib) Entree</option><option>Chicken Entree</option><option>Fish (Salmon) Entree</option><option>Vegetarian Entree</option></select></label><button type="submit" id="saveCustom">Save card</button><button type="button" id="cancelCustom">Cancel</button></div><p id="customMessage" role="status"></p></form><p id="printNotice" class="printNotice">Print status is shared. Mark cards only after they print successfully.</p><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table</th><th>Seat</th><th>Dinner</th><th>Review</th><th>Print status</th></tr></thead><tbody id="rows"></tbody></table></main><section class="previewHelp"><h2>Print preview</h2><p>Each sheet shows the selected guests in print order. The dashed fold and card outlines are guides and do not print. Only the lower face of each card will be printed.</p><p id="previewEmpty" class="previewEmpty">Select guests above to see their cards here.</p></section><div class="printArea" id="printArea"></div><script>(${dinnerCardsWindow.toString()})(${payload});<\/script></body></html>`;
+  </style></head><body><main class="controls"><h1>Dinner Place Cards</h1><p>Current seating and guest meal selections · ${String(activeEvent().name).replace(/[&<>]/g,'')}</p><p class="notice">Select up to 30 guests at a time (5 Avery 5011 sheets). Search for guests or enter an exact table number; selections stay checked when you search again. Guests with a missing seat, missing meal, or conflicting information are flagged and cannot be selected. Refresh this page after seating or meal changes. Print on US Letter at <b>100% / actual size</b>, with headers and footers off. Test alignment on plain paper first.</p><h2>Choose a table</h2><p>Click up to three tables to add their guests. Choose Show selected batch to review the full selection, or Show all guests to return to the full list. Print up to 30 cards together. Purple outlines show selected tables. Each circle shows cards marked printed / cards at the table (including custom cards). Green outline: all current cards are marked printed. Orange outline: a card changed since printing.</p><div class="tentMapWrap"><div class="tentMapStage">STAGE</div><div class="tentMap" id="tableMapCards"></div></div><div id="selectionArea" class="tools"><input id="searchCards" type="search" placeholder="Search name, reservation or table"><label>Table <input id="tableFilter" type="number" min="0" max="107" placeholder="All" style="width:70px"></label><button id="showAllCards" type="button">Show all guests</button><button id="showSelectedCards" type="button">Show selected batch</button><button id="previous">← Previous batch</button><strong id="batchLabel"></strong><button id="next">Next batch →</button><button id="reload">Refresh</button></div><div class="tools"><label><input id="selectBatch" type="checkbox"> Select shown guests</label><button id="clearCards">Clear selection</button><button id="addCustom" type="button">Add custom card</button><strong id="count"></strong><button id="testPrint" type="button">Print test sheet</button><button class="primary" id="print">Print selected cards</button><button id="confirmPrinted" type="button" disabled>Mark last print successful</button></div><form id="customForm" hidden><h3 id="customFormTitle">Add custom card</h3><p>Custom cards are shared for printing; they do not create a reservation or assign a seat on the seating chart.</p><input id="customId" type="hidden"><div class="tools"><label>Name <input id="customName" type="text" maxlength="120" required></label><label>Table <input id="customTable" type="number" min="0" max="107" required style="width:80px"></label><label>Seat (optional) <input id="customSeat" type="number" min="1" max="10" style="width:80px"></label><label>Dinner <select id="customMeal" required><option value="">Choose meal</option><option>Beef (Short Rib) Entree</option><option>Chicken Entree</option><option>Fish (Salmon) Entree</option><option>Vegetarian Entree</option></select></label><button type="submit" id="saveCustom">Save card</button><button type="button" id="cancelCustom">Cancel</button></div><p id="customMessage" role="status"></p></form><p id="printNotice" class="printNotice">Print status is shared. Mark cards only after they print successfully.</p><table><thead><tr><th></th><th>Guest</th><th>Reservation</th><th>Table</th><th>Seat</th><th>Dinner</th><th>Review</th><th>Print status</th></tr></thead><tbody id="rows"></tbody></table></main><section class="previewHelp"><h2>Print preview</h2><p>Each sheet shows the selected guests in print order. The dashed fold and card outlines are guides and do not print. Only the lower face of each card will be printed.</p><p id="previewEmpty" class="previewEmpty">Select guests above to see their cards here.</p></section><div class="printArea" id="printArea"></div><script>(${dinnerCardsWindow.toString()})(${payload});<\/script></body></html>`;
   w.document.open();w.document.write(html);w.document.close();
 }
 $('dinnerCards').addEventListener('click', openDinnerCards);
@@ -5651,6 +5655,7 @@ setInterval(() => {
 </script>
 </body>
 </html>
+
 
 
 
