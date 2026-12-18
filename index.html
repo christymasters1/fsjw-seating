@@ -4288,6 +4288,16 @@ setInterval(() => {
   // Exclude blue indicators and booked or requested suites using current data.
   function needsGoldSeating(record){
     const id=String(record.rez_id), people=rezGuests(id), seats=rezSeats(id);
+    if (activeEvent()?.id === "rbnye26") {
+      if (record.status && record.status !== "active") return false;
+      if (!people.length || seats.length >= people.length) return false;
+      // The booked category and purchased SUP add-on are distinct from requests.
+      const bookedRoom = record.category_name || roomInventoryDetails(record)?.categoryName || "";
+      if (/\bsuite\b/i.test(bookedRoom)) return false;
+      if (/^(yes|true|1)\b/i.test(String(record.seat_upgrade_status || "").trim())) return false;
+      if (requestList(record).some(item => /^SUP$/i.test(String(item).trim()))) return false;
+      return true;
+    }
     if(!people.length || seats.length>=people.length) return false;
     if(seats.some(seat=>seatingSection(seat.seat_id)==="blue")) return false;
     const room=roomInventoryDetails(record);
@@ -4382,7 +4392,7 @@ setInterval(() => {
       infoHost.textContent="One guest per reservation, with no known or possible links to another reservation. Open a reservation and use the seating map to place each guest at your chosen table. Review their comments and seating needs first.";
     }else if(requestView==="gold"){
       metricsHost.innerHTML='<div class="workMiniMetric sellable"><b>'+allRows.length+'</b><span>Reservations needing gold seats</span></div>';
-      infoHost.textContent="Unseated reservations in reservation-number order. Known blue seating, seat upgrades, and booked or requested suites are excluded. Check the reservation details before seating.";
+      infoHost.textContent=activeEvent()?.id==="rbnye26" ? "Unseated reservations in reservation-number order. Booked suites and reservations with a purchased seating upgrade are excluded. Upgrade and suite requests remain visible; check the details before seating." : "Unseated reservations in reservation-number order. Known blue seating, seat upgrades, and booked or requested suites are excluded. Check the reservation details before seating.";
     }else if(requestView==="genpop"){
       metricsHost.innerHTML='<div class="workMiniMetric sellable"><b>'+allRows.length+'</b><span>Reservations with seating still open</span></div><div class="workMiniMetric"><b>'+Math.min(5,allRows.length)+'</b><span>Reservations shown now</span></div>';
       infoHost.textContent="This is the safety-net seating list. It includes every reservation not explicitly marked Seating Complete—blue, yellow, suite, paid upgrade, or unassigned—by lowest reservation number.";
