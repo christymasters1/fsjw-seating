@@ -3373,7 +3373,7 @@ function importedSeatSnapshot(rows) {
   return {byGuest, bySeat};
 }
 
-async function applyAuthoritativeRezMagicSeats(rows, importedRezIds, now) {
+async function applyAuthoritativeRezMagicSeats(rows, importedRezIds, now, previousAssignments) {
   const snapshot = importedSeatSnapshot(rows);
   const importedGuests = guests.filter(g => importedRezIds.has(String(g.rez_id)));
   const guestByKey = new Map(importedGuests.map(g => [importGuestKey(g.rez_id, g.guest_name), g]));
@@ -3417,32 +3417,11 @@ async function applyAuthoritativeRezMagicSeats(rows, importedRezIds, now) {
   if (!assignmentPayload.length || (assignments.length >= 50 && assignmentPayload.length < assignments.length * 0.8)) {
     throw new Error("Incomplete RezMagic seating export: refusing to replace live seating.");
   }
-  const previousAssignments = assignments.map(({seat_id,rez_id,guest_id,guest_name,rezmagic_seat,source_seat,working_seat,sync_status,updated_at}) => ({
-    seat_id,rez_id,guest_id,guest_name,rezmagic_seat,source_seat,working_seat,sync_status,updated_at
-  }));
-  let deletionStarted = false;
-  try {
-    deletionStarted = true;
-    await api("seat_assignments?seat_id=not.is.null", {method:"DELETE", headers:{Prefer:"return=minimal"}});
-    await chunkedUpsert("seat_assignments", assignmentPayload, "event_id,seat_id", 100);
-    const persisted = await apiAll("seat_assignments?select=seat_id,guest_id,rez_id");
-    const expected = new Map(assignmentPayload.map(a => [String(a.seat_id).toUpperCase(), String(a.guest_id)]));
-    if (persisted.length !== expected.size || persisted.some(a =>
-      expected.get(String(a.seat_id).toUpperCase()) !== String(a.guest_id))) {
-      throw new Error("Database seating did not match the RezMagic snapshot after writing.");
-    }
-  } catch (writeError) {
-    if (deletionStarted) {
-      try {
-        await api("seat_assignments?seat_id=not.is.null", {method:"DELETE", headers:{Prefer:"return=minimal"}});
-        await chunkedUpsert("seat_assignments", previousAssignments, "event_id,seat_id", 100);
-      } catch (restoreError) {
-        throw new Error("CRITICAL: seating import failed and automatic restore failed: " + restoreError.message +
-          ". Restore the automatic pre-import snapshot. Original error: " + writeError.message);
-      }
-    }
-    throw new Error("Seating import failed; previous assignments restored. " + writeError.message);
-  }
+  // Compare against the current full database snapshot and replace it in one transaction.
+  await api("rpc/replace_event_seating_snapshot", {
+    method:"POST", headers:{Prefer:"return=representation"},
+    body:JSON.stringify({p_event_id:currentEventId(), p_assignments:assignmentPayload, p_expected:previousAssignments})
+  });
 
   // The CSV is the source of truth, not a second opinion about the working queue.
   const openChanges = rezChanges.filter(c => importedGuestIds.has(String(c.guest_id)) && OPEN_CHANGE_STATUSES.has(c.status));
@@ -3506,6 +3485,7 @@ async function executeImport() {
   try {
     setStatus("Creating automatic pre-import snapshot…", "busy");
     await saveSnapshot("Auto · Before RezMagic import · " + new Date().toLocaleString());
+    const previousAssignments = await apiAll("seat_assignments?select=id,seat_id,guest_id,updated_at&order=id.asc");
 
     const batchResult = await api("import_batches", {
       method:"POST",
@@ -3546,34 +3526,6 @@ async function executeImport() {
       "reservations?select=rez_id&status=eq.active&last_seen_import=neq." + encodeURIComponent(batchId)
     );
     const staleRezIds = staleReservations.map(reservation => String(reservation.rez_id));
-    if (staleRezIds.length) {
-      const staleFilter = "in.(" + staleRezIds.map(encodeURIComponent).join(",") + ")";
-      await api("reservations?rez_id=" + staleFilter, {
-        method:"PATCH",
-        headers:{Prefer:"return=minimal"},
-        body:JSON.stringify({status:"cancelled", updated_at:now})
-      });
-      await api("seat_assignments?rez_id=" + staleFilter, {
-        method:"DELETE",
-        headers:{Prefer:"return=minimal"}
-      });
-    }
-
-    // The reservation remains in the shared database as a cancellation record,
-    // but is hidden from all active manager views and cannot retain a seat.
-    if (p.cancelledRezIds.length) {
-      const cancelledFilter = "in.(" + p.cancelledRezIds.map(encodeURIComponent).join(",") + ")";
-      await api("reservations?rez_id=" + cancelledFilter, {
-        method:"PATCH",
-        headers:{Prefer:"return=minimal"},
-        body:JSON.stringify({status:"cancelled", updated_at:now})
-      });
-      await api("seat_assignments?rez_id=" + cancelledFilter, {
-        method:"DELETE",
-        headers:{Prefer:"return=minimal"}
-      });
-    }
-
     const guestPayload = [];
     p.rezVals.forEach(v => v.guests.forEach(name => {
       const row = {rez_id:v.rez_id, guest_name:name};
@@ -3586,7 +3538,28 @@ async function executeImport() {
 
     const importedRezIds = new Set(p.rezVals.map(v => String(v.rez_id)));
     const removedUpgradeRequests = await reconcileRemovedUpgradeRequests(importedRezIds, now);
-    const reconciliation = await applyAuthoritativeRezMagicSeats(p.seatRows, importedRezIds, now);
+    const reconciliation = await applyAuthoritativeRezMagicSeats(p.seatRows, importedRezIds, now, previousAssignments);
+
+    if (staleRezIds.length) {
+      const staleFilter = "in.(" + staleRezIds.map(encodeURIComponent).join(",") + ")";
+      await api("reservations?rez_id=" + staleFilter, {
+        method:"PATCH",
+        headers:{Prefer:"return=minimal"},
+        body:JSON.stringify({status:"cancelled", updated_at:now})
+      });
+    }
+
+    // The reservation remains in the shared database as a cancellation record,
+    // but is hidden from all active manager views and cannot retain a seat.
+    if (p.cancelledRezIds.length) {
+      const cancelledFilter = "in.(" + p.cancelledRezIds.map(encodeURIComponent).join(",") + ")";
+      await api("reservations?rez_id=" + cancelledFilter, {
+        method:"PATCH",
+        headers:{Prefer:"return=minimal"},
+        body:JSON.stringify({status:"cancelled", updated_at:now})
+      });
+    }
+
 
     // Reconcile people within an otherwise active reservation too.  A CSV may
     // remove or rename a guest while retaining the reservation number; those
