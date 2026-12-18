@@ -1469,20 +1469,24 @@ function activeOpenChanges() {
   return [...byGuest.values()];
 }
 
+let loadAllGeneration = 0;
 async function loadAll({quiet=false}={}) {
   if (!session) return;
+  const generation = ++loadAllGeneration, eventId = currentEventId();
   try {
     if (!quiet) setStatus("Loading shared seating data…", "busy");
-    [reservations, guests, assignments, groups, groupMembers, rezChanges, notes, requestStatuses] = await Promise.all([
+    const loaded = await Promise.all([
       apiAll("reservations?select=*&status=eq.active&order=rez_id.asc"),
-      apiAll("reservation_guests?select=*&order=guest_name.asc"),
-      apiAll("seat_assignments?select=*"),
+      apiAll("reservation_guests?select=*&order=guest_name.asc,id.asc"),
+      apiAll("seat_assignments?select=*&order=seat_id.asc"),
       apiAll("seating_groups?select=*"),
       apiAll("group_members?select=*"),
       apiAll("rezmagic_changes?select=*&order=created_at.desc"),
       apiAll("audit_log?select=*&action=eq.reservation_note&order=created_at.asc"),
-      apiAll("audit_log?select=*&action=eq.request_status&order=created_at.asc")
+      apiAll("audit_log?select=*&action=eq.request_status&order=created_at.asc,id.asc")
     ]);
+    if (generation !== loadAllGeneration || currentEventId() !== eventId) return;
+    [reservations, guests, assignments, groups, groupMembers, rezChanges, notes, requestStatuses] = loaded;
     const activeRezIds = new Set(reservations.map(record => String(record.rez_id)));
     guests = guests.filter(guest => activeRezIds.has(String(guest.rez_id)));
     assignments = assignments.filter(assignment => activeRezIds.has(String(assignment.rez_id)));
@@ -4302,6 +4306,7 @@ setInterval(() => {
     else if(mode==="ada"||mode==="king") rows=roomRequestRows(mode);
     else if(mode==="group") rows=groupRequestRows();
     const statusType=(mode==="genpop"||mode==="gold"||mode==="singles")?"seating":queueRequestType(mode);
+    if (mode === "gold" && activeEvent()?.id === "rbnye26") return rows;
     return rows.filter(r=>latestRequestStatus(workRowRezId(r),statusType)!=="resolved");
   };
 
