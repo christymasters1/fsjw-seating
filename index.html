@@ -2696,17 +2696,24 @@ function createRbnyeLiveTable(tableNumber, sameSeats, linkedSeats, movingSeat) {
 
 function renderRbnyeMap(sameSeats, linkedSeats, movingSeat) {
   const host = $("tableMap");
-  host.innerHTML = "";
+  // Keep the displayed chart in place during routine refreshes. Rebuild only
+  // when an assignment or the selected/linked highlighting has changed.
+  const signature = JSON.stringify([
+    assignments.map(a => [a.seat_id, a.rez_id, a.guest_id, a.guest_name]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))),
+    [...sameSeats].sort(), [...linkedSeats].sort(), movingSeat || ""
+  ]);
+  if (host.dataset.mapSignature === signature && host.childElementCount) return;
+  const nextMap = document.createDocumentFragment();
 
   const head = document.createElement("div");
   head.className = "rbnyeLiveHead";
   head.innerHTML = '<div class="rbnyeLiveDance">VIDEO SCREEN · DANCE FLOOR</div><div class="rbnyeStage">STAGE</div><div class="rbnyeLiveDance">VIDEO SCREEN · DANCE FLOOR</div>';
-  host.appendChild(head);
+  nextMap.appendChild(head);
 
   const legend = document.createElement("div");
   legend.className = "rbnyeLiveLegend";
   legend.innerHTML = '<span><i class="blue"></i>Blue tables: 00, 4–9, 17–22, 31–36, 45–49</span><span><i></i>Gold tables: all remaining tables</span><span><i style="background:var(--occupied)"></i>Occupied</span><span><i style="outline:3px solid var(--same);background:#fff"></i>Same reservation</span><span><i style="outline:3px solid var(--linked);background:#fff"></i>Saved or possible group connection · review notes above</span>';
-  host.appendChild(legend);
+  nextMap.appendChild(legend);
 
   const rows = document.createElement("div");
   rows.className = "rbnyeLiveRows";
@@ -2721,7 +2728,9 @@ function renderRbnyeMap(sameSeats, linkedSeats, movingSeat) {
     });
     rows.appendChild(rowEl);
   });
-  host.appendChild(rows);
+  nextMap.appendChild(rows);
+  host.replaceChildren(nextMap);
+  host.dataset.mapSignature = signature;
 }
 
 function renderMap() {
