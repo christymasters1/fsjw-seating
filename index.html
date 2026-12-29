@@ -1848,7 +1848,8 @@ function reportSeatRows(){
   return guests.map(g=>{
     const seats=assignments.filter(a=>String(a.guest_id)===String(g.id)&&String(a.rez_id)===String(g.rez_id));
     const match=seats.length===1?String(seats[0].seat_id||'').match(/^T(\d{3})-(\d{2})$/):null;
-    return {name:String(g.guest_name||''),rez:String(g.rez_id||''),table:match?Number(match[1]):null,seat:match?Number(match[2]):null,issue:seats.length>1?'Multiple seats — review':!match?'No table seat assigned':''};
+    const meals=Array.isArray(g.dinner_choices)?g.dinner_choices.filter(Boolean):[];
+    return {name:String(g.guest_name||''),rez:String(g.rez_id||''),table:match?Number(match[1]):null,seat:match?Number(match[2]):null,meals,issue:seats.length>1?'Multiple seats — review':!match?'No table seat assigned':''};
   }).sort((a,b)=>(a.table??9999)-(b.table??9999)||(a.seat??9999)-(b.seat??9999)||a.name.localeCompare(b.name));
 }
 function reportTable(n){return n===null?'Unassigned':n===0?'00':String(n);}
@@ -1863,8 +1864,8 @@ function printReportPage(title,content,w){
 }
 $('hotelTables').addEventListener('click',async()=>{try{
   await refreshForReport(); if(!window.XLSX)throw Error('Excel export did not load. Check your connection and try again.');
-  const rows=reportSeatRows(), data=rows.map(x=>({'Table':reportTable(x.table),'Seat':x.seat??'','Guest':x.name,'Reservation #':x.rez,'Notes':x.issue}));
-  const sheet=XLSX.utils.json_to_sheet(data,{header:['Table','Seat','Guest','Reservation #','Notes']});sheet['!cols']=[{wch:14},{wch:9},{wch:30},{wch:18},{wch:28}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:data.length,c:4}})};
+  const rows=reportSeatRows(), data=rows.map(x=>({'Table':reportTable(x.table),'Seat':x.seat??'','Guest':x.name,'Reservation #':x.rez,'Entrée':x.meals.join(' / '),'Notes':[x.issue,x.meals.length>1?'Conflicting meals — review':!x.meals.length?'Meal needed':''].filter(Boolean).join('; ')}));
+  const sheet=XLSX.utils.json_to_sheet(data,{header:['Table','Seat','Guest','Reservation #','Entrée','Notes']});sheet['!cols']=[{wch:14},{wch:9},{wch:30},{wch:18},{wch:30},{wch:32}];sheet['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:data.length,c:5}})};
   const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,sheet,'Tables');XLSX.writeFile(book,'Hotel-Table-Report.xlsx');
 }catch(e){setStatus(e.message,'warn');}});
 $('reservationNames').addEventListener('click',async()=>{try{
